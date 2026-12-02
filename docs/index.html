@@ -201,10 +201,15 @@ function verdict(it){
 }
 const vChip = it => { const v = verdict(it); return v ? `<span class="tag" style="background:${VD[v.k][1]};color:${VD[v.k][2]}">${VD[v.k][0]}</span>` : ""; };
 
+function marketOpen(){   // 뉴욕 평일 9:30~16:00 (휴장일은 구분하지 못함)
+  const p = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York", weekday:"short", hour:"2-digit", minute:"2-digit", hour12:false}).formatToParts(new Date());
+  const g = k => p.find(x => x.type===k).value, m = (+g("hour")%24)*60 + +g("minute");
+  return !["Sat","Sun"].includes(g("weekday")) && m >= 570 && m < 960;
+}
 function head(){
   const d = $("#dot");
   if (liveFresh()){ d.className = "dot live"; d.querySelector("span").textContent = `장중 ${state.live.et_time}`; }
-  else { d.className = "dot"; d.querySelector("span").textContent = state.data ? state.data.scan_date.slice(5).replace("-","/") + " 종가" : ""; }
+  else { d.className = "dot"; d.querySelector("span").textContent = marketOpen() ? "갱신 멈춤" : (state.data ? state.data.scan_date.slice(5).replace("-","/") + " 종가" : ""); }
 }
 function riskTags(it, max){
   const t = [], q = quote(it.ticker);
@@ -265,7 +270,7 @@ function renderLive(){
       ${it && it.pre ? `<div class="tags">${vChip(it)}<span style="margin-left:4px">${sigHtml(it)}</span></div>` : ""}</button>`; };
   const mine = (state.data ? state.data.results : []).filter(it => L.quotes[it.ticker] && L.quotes[it.ticker].ignite)
       .map(it => ({ticker:it.ticker, name:it.name, exchange:it.exchange, ...L.quotes[it.ticker]})).sort((a,b) => b.pace-a.pace);
-  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="box" style="color:var(--sub);font-size:13.5px">장이 닫혀 있어요 · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
+  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="box" style="color:var(--sub);font-size:13.5px">${marketOpen() ? "갱신이 멈췄어요" : "장이 닫혀 있어요"} · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
     <div class="box" style="padding-bottom:6px"><h3>내 후보 중 거래 붙는 종목 <span>${mine.length}</span></h3></div>
     ${mine.length ? mine.map(row).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>'}
     <div class="box" style="padding-bottom:6px;margin-top:16px"><h3>거래 터졌는데 덜 오른 종목 <span>${L.hot.length}</span></h3></div>

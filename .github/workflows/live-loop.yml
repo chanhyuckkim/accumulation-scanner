@@ -1,0 +1,52 @@
+name: 실시간 연속 갱신 (예약이 안 돌 때 쓰는 보조 장치)
+
+# GitHub 예약 실행이 시작되지 않을 때를 위한 것입니다.
+# 한 번 시작하면 미국 장이 끝날 때까지 약 10분마다 실시간 스캔을 반복하고 스스로 끝납니다.
+on:
+  workflow_dispatch: {}
+  push:
+    paths: ["run/loop.txt"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: live-loop
+  cancel-in-progress: false
+
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 420
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 장 마감까지 반복
+        env:
+          SEC_CONTACT: ${{ vars.SEC_CONTACT }}
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          for i in $(seq 1 45); do
+            now=$(TZ=America/New_York date +%H%M)
+            dow=$(TZ=America/New_York date +%u)
+            if [ "$dow" -ge 6 ] || [ "$now" -lt 0930 ] || [ "$now" -ge 1605 ]; then
+              echo "장 시간이 아님 ($now) - 종료"; break
+            fi
+            git pull --rebase -X theirs || git rebase --abort || true
+            python scanner/scan.py --mode live || true
+            git add docs/data
+            if ! git diff --cached --quiet; then
+              git commit -m "live $(date -u +%Y-%m-%dT%H:%M)"
+              for k in 1 2 3 4; do
+                git pull --rebase -X theirs && git push && break
+                git rebase --abort 2>/dev/null || true
+                sleep 5
+              done
+            fi
+            sleep 540
+          done
