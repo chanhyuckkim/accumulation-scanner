@@ -4,7 +4,7 @@ on:
   schedule:
     # 미국 정규장: 서머타임 13:30~20:00 UTC, 겨울 14:30~21:00 UTC. 장 시간이 아니면 프로그램이 알아서 건너뜁니다.
     # GitHub 사정으로 실제 간격은 10~20분 정도로 늦어질 수 있습니다.
-    - cron: "*/10 13-21 * * 1-5"
+    - cron: "4-59/10 13-21 * * 1-5"
   workflow_dispatch: {}
   push:                    # run/live.txt 파일이 바뀌면 바로 실행
     paths: ["run/live.txt"]
