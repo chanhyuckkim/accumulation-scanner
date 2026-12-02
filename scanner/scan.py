@@ -1155,8 +1155,134 @@ def run_research():
             m1 = m0 & (p_gb >= np.quantile(p_gb[m0], 0.90))
             out["within_vol"].append({"group": lab, "all": stat(m0), "model_top10": stat(m1)})
 
+    # 3) 앱에서 쓸 '급등 전조 점수' 모델 저장 (로지스틱 회귀: 학습 구간으로 만들고, 등급별 성적은 검증 구간 기준)
+    grades = [("상위 2%", 0.98, 1.01), ("상위 2~5%", 0.95, 0.98), ("상위 5~10%", 0.90, 0.95),
+              ("상위 10~20%", 0.80, 0.90), ("상위 20~50%", 0.50, 0.80), ("하위 50%", 0.0, 0.50)]
+    qs = np.quantile(p_lr[te], [g[1] for g in grades])
+    model = {"generated_at": out["generated_at"], "definition": out["definition"], "horizon": R_H,
+             "features": [names[j] for j in use], "lo": lo_[use].tolist(), "hi": hi_[use].tolist(),
+             "mu": mu[use].tolist(), "sd": sd[use].tolist(), "coef": lr.coef_[0].tolist(), "intercept": float(lr.intercept_[0]),
+             "pct_grid": np.quantile(p_lr[te], np.linspace(0, 1, 101)).tolist(), "base": stat(te), "grades": []}
+    for (lab, a_, b_), q_ in zip(grades, qs):
+        hi_q = np.quantile(p_lr[te], min(b_, 1.0))
+        m_ = te & (p_lr >= q_) & ((p_lr < hi_q) if b_ <= 1.0 else True)
+        model["grades"].append({"label": lab, "min_pct": round(a_ * 100), **stat(m_)})
+    (DATA_DIR / "model.json").write_text(json.dumps(model, ensure_ascii=False), encoding="utf-8")
+
+    out["events"] = event_study(bars)
     (DATA_DIR / "research.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     log(json.dumps({k: out[k] for k in ("samples", "all", "test", "models", "within_vol")}, ensure_ascii=False, indent=1))
+    log(json.dumps(model["grades"], ensure_ascii=False, indent=1))
+    log(json.dumps(out["events"], ensure_ascii=False, indent=1))
+
+
+def event_study(bars):
+    """실제 급등일 하나하나의 '전날까지 차트'를 모아, 같은 종목의 아무 날과 비교해 공통점을 찾는다."""
+    rng_ = np.random.default_rng(1)
+    CONDS = [
+        ("전날 거래량이 평소 2배 이상", lambda f, e: e["prev_rv"] >= 2),
+        ("최근 3일 안에 '거래량 2배↑인데 등락 ±5% 이내'인 날", lambda f, e: e["quiet_hv3"]),
+        ("최근 5일 거래량이 평소의 1.5배 이상", lambda f, e: f["5일 거래량/평소"] >= 1.5),
+        ("최근 5일 거래량이 평소의 70% 미만 (거래 마름)", lambda f, e: f["5일 거래량/평소"] < 0.7),
+        ("최근 10일 거래량 늘었는데 주가 ±7% 이내 (처음 생각한 조건)", lambda f, e: f["10일 거래량/평소"] >= 1.5 and abs(f["10일 등락%"]) <= 7),
+        ("볼린저 밴드 폭이 최근 하위 20% (수축)", lambda f, e: f["볼린저 폭 순위%"] <= 20),
+        ("20일 고점 5% 이내", lambda f, e: f["20일 고점까지%"] <= 5),
+        ("120일 고점보다 40% 이상 아래", lambda f, e: f["120일 고점 대비%"] <= -40),
+        ("주가가 20일선 위", lambda f, e: f["20일선 대비%"] > 0),
+        ("20일선보다 10% 이상 아래", lambda f, e: f["20일선 대비%"] <= -10),
+        ("RSI 35 미만 (과매도)", lambda f, e: f["RSI"] < 35),
+        ("RSI 65 초과", lambda f, e: f["RSI"] > 65),
+        ("최근 5일 −10% 이하로 빠짐", lambda f, e: f["5일 등락%"] <= -10),
+        ("최근 5일 +10% 이상 오름", lambda f, e: f["5일 등락%"] >= 10),
+        ("3일 연속 상승 마감", lambda f, e: e["up3"]),
+        ("OBV 순매수 비중 0.25 이상", lambda f, e: f["OBV 순매수 비중"] >= 0.25),
+        ("CMF +0.1 이상", lambda f, e: f["CMF"] >= 0.1),
+        ("최근 120일에 급등일이 1번 이상 있었음", lambda f, e: f["최근 120일 급등일 횟수"] >= 1),
+        ("최근 120일에 급등일이 3번 이상 있었음", lambda f, e: f["최근 120일 급등일 횟수"] >= 3),
+        ("주가 2달러 미만", lambda f, e: f["주가(로그)"] < np.log10(2)),
+        ("주가 5달러 미만", lambda f, e: f["주가(로그)"] < np.log10(5)),
+        ("하루 거래대금 100만 달러 미만", lambda f, e: f["거래대금(로그)"] < 6),
+        ("평소 하루 변동폭 6% 이상", lambda f, e: f["60일 평균 변동폭%"] >= 6),
+    ]
+
+    def extras(c, v, i):
+        base = v[i - 20:i].mean()
+        dr = c[i - 2:i + 1] / c[i - 3:i] - 1
+        rv3 = v[i - 2:i + 1] / max(v[i - 22:i - 2].mean(), 1)
+        return {"prev_rv": v[i] / max(base, 1), "quiet_hv3": bool(((rv3 >= 2) & (abs(dr) <= 0.05)).any()),
+                "up3": bool((dr > 0).all())}
+
+    ev, ct = [], []                 # 조건 충족 여부 행렬
+    prof_e, prof_c, drift_e, drift_c = [], [], [], []
+    anat = {k: [] for k in ("gap", "fade", "day", "next1", "next5", "peak5")}
+    n_tick = 0
+    for t, d in bars.items():
+        o, h, c, v = (d[k].to_numpy(dtype=float) for k in ["Open", "High", "Close", "Volume"])
+        n = len(c)
+        if n < 200:
+            continue
+        dr = np.zeros(n); dr[1:] = c[1:] / c[:-1] - 1
+        vavg = np.array([v[max(0, j - 20):j].mean() if j else v[0] for j in range(n)])
+        jump = (dr >= JUMP_RET) & (v >= JUMP_VOL * vavg)
+        had = False
+        for J in np.where(jump)[0]:
+            if J < 132 or jump[J - 10:J].any():          # 연속 급등의 둘째 날 이후는 제외: '첫 급등일'만
+                continue
+            try:
+                f = research_features(d, J - 1)
+            except Exception:
+                continue
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(150_000):
+                continue
+            e = extras(c, v, J - 1)
+            ev.append([bool(fn(f, e)) for _, fn in CONDS])
+            base = v[J - 60:J - 10].mean()
+            prof_e.append(v[J - 10:J] / max(base, 1)); drift_e.append(c[J - 1] / c[J - 21] - 1)
+            anat["gap"].append(o[J] / c[J - 1] - 1); anat["fade"].append(c[J] / h[J] - 1); anat["day"].append(dr[J])
+            if J + 5 < n:
+                anat["next1"].append(c[J + 1] / c[J] - 1); anat["next5"].append(c[J + 5] / c[J] - 1)
+                anat["peak5"].append(h[J + 1:J + 6].max() / c[J] - 1)
+            had = True
+        if had:
+            n_tick += 1
+        for i in rng_.integers(132, n - 1, size=6):         # 비교 대상: 같은 종목의 아무 날
+            try:
+                f = research_features(d, int(i))
+            except Exception:
+                continue
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(150_000):
+                continue
+            ct.append([bool(fn(f, extras(c, v, int(i)))) for _, fn in CONDS])
+            base = v[i - 59:i - 9].mean()
+            prof_c.append(v[i - 9:i + 1] / max(base, 1)); drift_c.append(c[i] / c[i - 20] - 1)
+    ev, ct = np.array(ev), np.array(ct)
+    if len(ev) < 50:
+        return {"n_events": int(len(ev))}
+    conds = []
+    for j, (lab, _) in enumerate(CONDS):
+        a, b = ev[:, j].mean() * 100, ct[:, j].mean() * 100
+        conds.append({"cond": lab, "event_pct": round(float(a), 1), "control_pct": round(float(b), 1),
+                      "lift": round(float(a / b), 2) if b > 0 else None})
+    conds.sort(key=lambda x: -(x["lift"] or 0))
+    med = lambda x: round(float(np.median(x)) * 100, 1)
+    share = lambda x, f_: round(float(np.mean([f_(y) for y in x])) * 100, 1)
+    return {
+        "n_events": int(len(ev)), "n_control": int(len(ct)), "tickers_with_event": n_tick, "tickers": len(bars),
+        "conditions": conds,
+        "volume_profile": {"days": list(range(-10, 0)),
+                           "event_median": [round(float(x), 2) for x in np.median(np.array(prof_e), axis=0)],
+                           "control_median": [round(float(x), 2) for x in np.median(np.array(prof_c), axis=0)]},
+        "drift20": {"event_median": med(drift_e), "control_median": med(drift_c),
+                    "event_up_share": share(drift_e, lambda y: y > 0), "control_up_share": share(drift_c, lambda y: y > 0)},
+        "anatomy": {
+            "day_median": med(anat["day"]), "gap_median": med(anat["gap"]),
+            "gap_ge10_share": share(anat["gap"], lambda y: y >= 0.10), "gap_lt3_share": share(anat["gap"], lambda y: y < 0.03),
+            "close_vs_high_median": med(anat["fade"]),
+            "next1_median": med(anat["next1"]), "next1_up_share": share(anat["next1"], lambda y: y > 0),
+            "next5_median": med(anat["next5"]), "next5_up_share": share(anat["next5"], lambda y: y > 0),
+            "peak5_median": med(anat["peak5"]), "peak5_ge10_share": share(anat["peak5"], lambda y: y >= 0.10),
+        },
+    }
 
 
 # --------------------------------------------------------------------------
