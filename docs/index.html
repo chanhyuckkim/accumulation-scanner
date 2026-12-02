@@ -185,7 +185,21 @@ const gradeOf = it => it.pre && M() ? M().grades.find(g => g.label===it.pre.grad
 const inAccum = it => !it.lists || it.lists.includes("accum");
 const liveAge = () => state.live ? (Date.now() - new Date(state.live.generated_at).getTime())/60000 : Infinity;
 const liveFresh = () => state.live && liveAge() < 25;
-const quote = t => liveFresh() ? state.live.quotes[t] : null;
+const hotQ = t => { const h = state.live && state.live.hot.find(x => x.ticker===t); return h ? {price:h.price, chg:h.chg, pace:h.pace, ignite:h.pace>=2} : null; };
+const quote = t => liveFresh() ? (state.live.quotes[t] || hotQ(t)) : null;
+const findItem = t => (state.data && state.data.results.find(x => x.ticker===t)) || (state.live && state.live.details && state.live.details[t]) || null;
+/* 판정: 신호 세기 + 지금 거래 속도 + 위험 표시 */
+const VD = {shot:["한 방 노려볼 자리","var(--up)","#fff"], watch:["지켜볼 만함","var(--accent)","#fff"], weak:["근거 약함","var(--panel2)","var(--sub)"], avoid:["피할 자리","var(--warn)","#fff"]};
+function verdict(it){
+  if (!it || !it.pre) return null;
+  const q = quote(it.ticker), chg = q ? q.chg : it.metrics.day_chg;
+  if (it.flags.includes("offering")) return {k:"avoid", why:"증자 공시"};
+  if (it.pre.recent_jump || chg >= 15) return {k:"avoid", why:"이미 급등"};
+  if (it.pre.pct >= 98 && (!q || q.pace >= 3)) return {k:"shot", why: q ? `신호 강함 · 거래 ${q.pace.toFixed(1)}배` : "신호 강함"};
+  if (it.pre.pct >= 95) return {k:"watch", why: it.pre.pct>=98 ? "신호 강함 · 거래는 아직" : "신호 보통"};
+  return {k:"weak", why:"신호 약함"};
+}
+const vChip = it => { const v = verdict(it); return v ? `<span class="tag" style="background:${VD[v.k][1]};color:${VD[v.k][2]}">${VD[v.k][0]}</span>` : ""; };
 
 function head(){
   const d = $("#dot");
@@ -228,7 +242,7 @@ function renderList(){
       <div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
       <div class="pr num"><b>${px(p)}</b><span class="${cls(ch)}">${pct(ch,1)}</span></div></div>
       <canvas data-spark="${esc(it.ticker)}"></canvas>
-      <div class="tags">${pre ? `<span style="margin-right:4px">${sigHtml(it)}</span>` : `<span class="tag blue">매수세 ${it.score}점</span>`}${riskTags(it, 2)}</div></button>`; });
+      <div class="tags">${pre ? `${vChip(it)}<span style="margin:0 4px">${sigHtml(it)}</span>` : `<span class="tag blue">매수세 ${it.score}점</span>`}${riskTags(it, pre?1:2)}</div></button>`; });
   $("#main").innerHTML = h;
   rows.forEach(it => spark(document.querySelector(`canvas[data-spark="${CSS.escape(it.ticker)}"]`), it));
   $("#q").oninput = e => { state.q = e.target.value; const pos = e.target.selectionStart; renderList(); const n=$("#q"); n.focus(); n.setSelectionRange(pos,pos); };
@@ -243,12 +257,12 @@ function renderList(){
 function renderLive(){
   const L = state.live;
   if (!L){ $("#main").innerHTML = '<div class="empty">미국 장이 열리면 표시돼요<br><small>한국 시간 밤 11:30 ~ 새벽 6:00</small></div>'; return; }
-  const inList = t => state.data && state.data.results.find(it => it.ticker === t);
+  const inList = t => findItem(t);
   const row = x => { const it = inList(x.ticker);
     return `<button class="card" ${it ? `data-open="${esc(x.ticker)}"` : `data-href="${esc(tvUrl(x.exchange, x.ticker))}"`}><div class="row1">
       <div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
       <div class="pr num"><b style="color:var(--accent)">${x.pace.toFixed(1)}배</b><span class="${cls(x.chg)}">${px(x.price)} ${pct(x.chg,1)}</span></div></div>
-      ${it && lvl(it) ? `<div class="tags"><span>${sigHtml(it)}</span></div>` : ""}</button>`; };
+      ${it && it.pre ? `<div class="tags">${vChip(it)}<span style="margin-left:4px">${sigHtml(it)}</span></div>` : ""}</button>`; };
   const mine = (state.data ? state.data.results : []).filter(it => L.quotes[it.ticker] && L.quotes[it.ticker].ignite)
       .map(it => ({ticker:it.ticker, name:it.name, exchange:it.exchange, ...L.quotes[it.ticker]})).sort((a,b) => b.pace-a.pace);
   $("#main").innerHTML = `${liveFresh() ? "" : `<div class="box" style="color:var(--sub);font-size:13.5px">장이 닫혀 있어요 · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
@@ -268,8 +282,8 @@ function rulesHtml(g){
     ${g.rules.map((r,i) => `<tr><td>${RULE[i]||esc(r.rule)}</td><td><b>${r.win}%</b></td><td class="${cls(r.median)}">${pct(r.median,0)}</td><td class="down">${pct(r.p5,0)}</td></tr>`).join("")}</table>`;
 }
 function openDetail(t){
-  const it = state.data.results.find(x => x.ticker === t); if (!it) return;
-  state.open = t;
+  const it = findItem(t); if (!it) return;
+  state.open = t; const vd = verdict(it);
   const m = it.metrics, T = it.tech, V = T.vals, sc = it.sec, q = quote(t), G = gradeOf(it), Mo = M(), p = q ? q.price : it.price;
   const lad = [["20일 고점", V.high20],["20일선", V.ma20],["평균단가", V.avwap20],["매물대", V.poc],["60일선", V.ma60]].filter(x => x[1]).map(([n,v]) => ({n, v}))
     .concat([{n:"현재가", v:p, now:1}]).sort((a,b) => b.v - a.v);
@@ -279,6 +293,8 @@ function openDetail(t){
     <div style="flex:1;min-width:0"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
     <div class="pr num"><b>${px(p)}</b><span class="${cls(q?q.chg:m.day_chg)}">${pct(q?q.chg:m.day_chg,1)}</span></div></div>
   <div class="dbody">
+    ${vd ? `<div class="box" style="background:${VD[vd.k][1]};color:${VD[vd.k][2]}"><div style="font-size:21px;font-weight:800;letter-spacing:-.5px">${VD[vd.k][0]}</div>
+      <div style="font-size:13px;opacity:.9;margin-top:2px">${esc(vd.why)}${it.est?" · 장중 추정":""}</div></div>` : ""}
     ${G ? `<div class="box"><h3><span style="color:var(--text)">${sigHtml(it)}</span><span>급등 신호</span></h3>
       <div class="tiles"><div class="tile"><b>${Math.round(G.event)}%</b><span>10일 안에 급등</span><em>전체 ${Math.round(Mo.base.event)}%</em></div>
         <div class="tile"><b class="${cls(G.median)}">${pct(G.median,0)}</b><span>보통 손익</span><em>전체 ${pct(Mo.base.median,0)}</em></div>
@@ -595,7 +611,7 @@ function renderHist(){
 
 /* ---------- 용어 ---------- */
 function renderHelp(){
-  const T = [["급등 신호","급등 직전 차트와 닮은 정도. 강함 = 상위 2%"],["보통 손익","같은 신호 100번 중 50번째 결과"],["크게 빠짐","사고 나서 −15% 넘게 내려간 비율"],
+  const T = [["급등 신호","급등 직전 차트와 닮은 정도. 강함 = 상위 2%"],["한 방 노려볼 자리","신호 강함 + 지금 거래 3배 이상 + 증자 공시 없음"],["피할 자리","증자 공시가 있거나 이미 급등한 뒤"],["보통 손익","같은 신호 100번 중 50번째 결과"],["크게 빠짐","사고 나서 −15% 넘게 내려간 비율"],
     ["조용한 매수세","거래는 늘었는데 주가는 조용한 정도"],["20일선","최근 20일 평균 가격"],["평균단가","최근 20일간 거래된 평균 가격"],["매물대","거래가 가장 많았던 가격"],
     ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],
     ["거래 속도","지금 시각 기준 평소의 몇 배로 거래되는지"],["PBR · PER","회사 재산·이익에 비해 주가가 비싼 정도. 낮을수록 쌈"],["ROE","자기 돈으로 얼마나 벌었는지. 높을수록 좋음"]];
@@ -617,7 +633,7 @@ setInterval(async () => { if (document.hidden) return; const L = await getJson("
   const ch = !state.live || L.generated_at !== state.live.generated_at; state.live = L; head();
   if (ch && !state.open && (state.tab==="live" || (state.tab==="list" && !state.q))) render(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !state.open) load(); });
-let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.open && !String(state.open).startsWith("lt:")) { const it = state.data.results.find(x => x.ticker===state.open); if (it) drawChart(it, null); } else if (!state.open && state.tab==="list") renderList(); }, 150); });
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.open && !String(state.open).startsWith("lt:")) { const it = findItem(state.open); if (it) drawChart(it, null); } else if (!state.open && state.tab==="list") renderList(); }, 150); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 load();
 </script>

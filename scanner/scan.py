@@ -93,6 +93,7 @@ CONFIG = {
     "live_hot_change": (-3.0, 5.0),  # 그런데 등락률은 이 범위 (%)
     "live_min_dollar": 300_000,      # 오늘 지금까지 거래대금 하한 ($)
     "live_ignite_rvol": 2.0,         # 매집 후보의 '점화' 기준 배수
+    "live_detail_max": 15,           # 실시간 목록에서 상세 분석(차트·신호)을 붙일 종목 수
 
     # 과거 검증
     "backtest_sample": 350,          # 무작위로 뽑을 소형주 수
@@ -211,7 +212,7 @@ def yahoo_symbol(t):
     return t.replace(".", "-")
 
 
-def fetch_bars(tickers, period="1y"):
+def fetch_bars(tickers, period="1y", keep_today=False):
     """{티커: DataFrame(Open, High, Low, Close, Volume)}"""
     import yfinance as yf
     bars = {}
@@ -236,7 +237,7 @@ def fetch_bars(tickers, period="1y"):
                 d = d[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 d = d[d["Volume"] > 0]
                 now_et = datetime.now(ZoneInfo("America/New_York"))
-                if (len(d) and d.index[-1].date() == now_et.date()
+                if (not keep_today and len(d) and d.index[-1].date() == now_et.date()
                         and (9, 30) <= (now_et.hour, now_et.minute) < (16, 20)):
                     d = d.iloc[:-1]
                 if len(d) >= 75:
@@ -934,6 +935,44 @@ def live_snapshot(rows, minutes, now_et, demo=False):
             "early": minutes < 30, "demo": demo, "volsum": volsum, "quotes": quotes, "hot": hot[:50]}
 
 
+def live_details(snap, minutes, now_et):
+    """실시간 목록 상위 종목을 급등 탭과 같은 방식으로 분석한다.
+    오늘 봉은 아직 끝나지 않았으므로, 거래량을 '이 속도로 장 끝까지 가면'으로 늘려서 계산한다(추정)."""
+    model = read_json("model.json")
+    latest = {x["ticker"] for x in (read_json("latest.json") or {}).get("results", [])}
+    targets = [h for h in snap["hot"] if h["ticker"] not in latest][: CONFIG["live_detail_max"]]
+    if not model or not targets:
+        return {}
+    frac = max(session_fraction(minutes), 0.05)
+    bars = fetch_bars([h["ticker"] for h in targets], keep_today=True)
+    sec = Sec()
+    out = {}
+    for h in targets:
+        d = bars.get(h["ticker"])
+        if d is None or len(d) < 135:
+            continue
+        d = d.copy()
+        if d.index[-1].date() == now_et.date():
+            d.iloc[-1, d.columns.get_loc("Volume")] = float(d["Volume"].iloc[-1]) / frac
+        try:
+            row = {"name": h["ticker"], "description": h["name"], "exchange": h.get("exchange"),
+                   "market_cap_basic": h.get("market_cap"), "float_shares_outstanding": h.get("float")}
+            it = build_item(row, d, accumulation_score(d))
+            pr = precursor(model, d)
+        except Exception:
+            continue
+        if not pr:
+            continue
+        it["pre"], it["est"], it["lists"] = pr, True, ["live"]
+        apply_sec(it, sec.check(h["ticker"], now_et.date()))
+        it["score"] = int(round(float(np.clip(it["score"], 0, 100))))
+        for k in it["bars"]:
+            it["bars"][k] = it["bars"][k][-130:]
+        out[h["ticker"]] = it
+    log(f"실시간 상세 분석 {len(out)}개")
+    return out
+
+
 def run_live(force=False):
     now = datetime.now(ET)
     minutes = (now.hour * 60 + now.minute) - (9 * 60 + 30)
@@ -947,6 +986,11 @@ def run_live(force=False):
     if not force and not prev.get("demo") and prev.get("volsum") == snap["volsum"]:
         log("직전 갱신과 거래량이 똑같음 (휴장일이거나 데이터가 멈춤) - 저장하지 않음")
         return
+    try:
+        snap["details"] = live_details(snap, minutes, now)
+    except Exception as e:
+        log(f"실시간 상세 분석 실패: {e}")
+        snap["details"] = {}
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "live.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
     ign = [t for t, q in snap["quotes"].items() if q.get("ignite")]
