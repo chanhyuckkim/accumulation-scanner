@@ -692,7 +692,8 @@ def update_history(results, bars, scan_date):
     added = 0
     picks = [(it, "accum", it["score"]) for it in sorted(results, key=lambda x: -x["score"])
              if "accum" in it.get("lists", ["accum"]) and it["score"] >= CONFIG["history_min_score"]][: CONFIG["history_top"]]
-    picks += [(it, "pre", it["pre"]["pct"]) for it in sorted([x for x in results if x.get("pre")], key=lambda x: -x["pre"]["prob"])
+    picks += [(it, "pre", it["pre"]["pct"]) for it in sorted([x for x in results if x.get("pre") and "pre" in x.get("lists", [])],
+                                                             key=lambda x: -x["pre"]["prob"])
               if it["pre"]["pct"] >= CONFIG["pre_history_pct"]][: CONFIG["history_top"]]
     for it, kind, val in picks:
         if (it["ticker"], kind) in recent or "offering" in it["flags"]:
@@ -749,7 +750,7 @@ def save_latest(results, scan_date, stats, demo=False, model=None):
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scan_date": scan_date, "demo": demo, "stats": stats,
         "weights": CONFIG["weights"], "results": results,
-        "model": ({k: model[k] for k in ("definition", "horizon", "base", "grades", "generated_at")} if model else None),
+        "model": ({k: model[k] for k in ("definition", "horizon", "base", "grades", "generated_at", "exit_rules") if k in model} if model else None),
     }
     (DATA_DIR / "latest.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -826,7 +827,9 @@ def run():
         for t, row, pr in scored:
             if t in have:
                 have[t]["pre"] = pr
-        top = sorted([x for x in scored if x[2]["pct"] >= CONFIG["pre_show_pct"]], key=lambda x: -x[2]["prob"])
+        # 최근 5일 안에 이미 급등한 종목은 '뉴스 전'이 아니므로 목록에서 뺀다 (모델도 그런 날은 빼고 만들었다)
+        top = sorted([x for x in scored if x[2]["pct"] >= CONFIG["pre_show_pct"] and not x[2]["recent_jump"]],
+                     key=lambda x: -x[2]["prob"])
         for t, row, pr in top[: CONFIG["pre_max_results"]]:
             if t in have:
                 pre_items.append(have[t])
@@ -1138,9 +1141,13 @@ def run_research():
     bars = fetch_bars([r["name"] for r in rows[:700]], period="2y")
 
     X, Y, RET, DD, DAY, names = [], [], [], [], [], None
+    PATH, JK = [], []                       # 매도 규칙 검증용: 이후 10일의 시/고/저/종(매수가 대비), 급등일 위치
     for t, d in bars.items():
-        c, l, v = (d[k].to_numpy(dtype=float) for k in ["Close", "Low", "Volume"])
+        o, hh, c, l, v = (d[k].to_numpy(dtype=float) for k in ["Open", "High", "Close", "Low", "Volume"])
+        drt = np.zeros(len(c)); drt[1:] = c[1:] / c[:-1] - 1
         for i in range(130, len(d) - R_H, 3):
+            if (drt[i - 4:i + 1] >= JUMP_RET).any():
+                continue
             try:
                 f = research_features(d, i)
             except Exception:
@@ -1154,6 +1161,8 @@ def run_research():
             names = names or list(f)
             X.append([f[k] for k in names]); Y.append(1 if jump else 0)
             RET.append(c[exit_j] / c[i] - 1); DD.append(l[i + 1:exit_j + 1].min() / c[i] - 1); DAY.append(d.index[i].toordinal())
+            sl = slice(i + 1, i + R_H + 1)
+            PATH.append(np.stack([o[sl], hh[sl], l[sl], c[sl]]) / c[i]); JK.append((jump - i - 1) if jump else -1)
     X, Y, RET, DD, DAY = np.array(X, float), np.array(Y), np.array(RET), np.array(DD), np.array(DAY)
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
     keep = [k for k in names if k != "기술적 위치 개수"]
@@ -1234,6 +1243,18 @@ def run_research():
         hi_q = np.quantile(p_lr[te], min(b_, 1.0))
         m_ = te & (p_lr >= q_) & ((p_lr < hi_q) if b_ <= 1.0 else True)
         model["grades"].append({"label": lab, "min_pct": round(a_ * 100), **stat(m_)})
+    # 4) 매도 규칙별 과거 결과 (검증 기간, 전조 점수 등급별)
+    PATH_, JK_ = np.array(PATH), np.array(JK)
+    model["exit_rules"] = []
+    for lab, m_ in (("전조 98점 이상", te & (p_lr >= qs[0])), ("전조 90점 이상", te & (p_lr >= qs[2]))):
+        idx = np.where(m_)[0]
+        rows_ = []
+        for name_, kw in EXIT_RULES:
+            r_ = np.array([simulate_exit(PATH_[k], JK_[k], **kw) for k in idx])
+            rows_.append({"rule": name_, "avg": round(float(r_.mean() * 100), 1), "median": round(float(np.median(r_) * 100), 1),
+                          "win": round(float((r_ > 0).mean() * 100)), "p5": round(float(np.quantile(r_, 0.05) * 100), 1),
+                          "p95": round(float(np.quantile(r_, 0.95) * 100), 1)})
+        model["exit_rules"].append({"group": lab, "n": int(len(idx)), "rules": rows_})
     (DATA_DIR / "model.json").write_text(json.dumps(model, ensure_ascii=False), encoding="utf-8")
 
     out["events"] = event_study(bars)
@@ -1241,6 +1262,48 @@ def run_research():
     log(json.dumps({k: out[k] for k in ("samples", "all", "test", "models", "within_vol")}, ensure_ascii=False, indent=1))
     log(json.dumps(model["grades"], ensure_ascii=False, indent=1))
     log(json.dumps(out["events"], ensure_ascii=False, indent=1))
+
+
+EXIT_RULES = [
+    ("급등일 종가에 전량 매도 (없으면 10일째 매도)", {}),
+    ("위 규칙 + −10% 손절", {"stop": -0.10}),
+    ("위 규칙 + −15% 손절", {"stop": -0.15}),
+    ("+15% 도달 시 전량 매도", {"target": 0.15}),
+    ("+15%에 절반 매도, 나머지는 급등일/10일째", {"target": 0.15, "frac": 0.5}),
+    ("+15% 전량 매도 + −10% 손절", {"target": 0.15, "stop": -0.10}),
+    ("+30% 전량 매도 + −10% 손절", {"target": 0.30, "stop": -0.10}),
+    ("물타기: −10%에서 같은 금액 추가 매수", {"add": ("down", -0.10)}),
+    ("불타기: +10%에서 같은 금액 추가 매수", {"add": ("up", 0.10)}),
+    ("10일 동안 그냥 보유", {"hold": True}),
+]
+
+
+def simulate_exit(path, jump_k, stop=None, target=None, frac=1.0, add=None, hold=False):
+    """path: (시,고,저,종) x 10일, 매수가=1.0 기준. 반환: 투입한 돈 대비 수익률.
+    같은 날 손절가와 목표가에 모두 닿았으면 손절이 먼저 체결됐다고 본다(보수적 가정).
+    시가가 손절가/목표가를 뛰어넘어 시작하면 시가에 체결된 것으로 본다."""
+    o, h, l, c = path
+    shares, invested, proceeds = 1.0, 1.0, 0.0
+    target_done = added = False
+    for k in range(len(c)):
+        if stop is not None and l[k] <= 1 + stop:
+            return (proceeds + shares * min(o[k], 1 + stop) - invested) / invested
+        if target is not None and not target_done and h[k] >= 1 + target:
+            px_ = max(o[k], 1 + target)
+            proceeds += shares * frac * px_
+            shares *= (1 - frac)
+            target_done = True
+            if shares <= 1e-9:
+                return (proceeds - invested) / invested
+        if add and not added:
+            kind, lv = add
+            if kind == "down" and l[k] <= 1 + lv:
+                shares += 1.0 / min(o[k], 1 + lv); invested += 1.0; added = True
+            elif kind == "up" and h[k] >= 1 + lv:
+                shares += 1.0 / max(o[k], 1 + lv); invested += 1.0; added = True
+        if k == jump_k and not hold:
+            return (proceeds + shares * c[k] - invested) / invested
+    return (proceeds + shares * c[-1] - invested) / invested
 
 
 def event_study(bars):
@@ -1397,7 +1460,10 @@ def precursor(model, d):
         drivers.append(f"낮은 주가 (${px_:.2f})")
     if contrib[jd] > 0.05:
         drivers.append(f"적은 거래대금 (하루 약 ${dv_:,.0f})")
-    return {"prob": round(float(prob) * 100, 1), "pct": round(pct), "grade": grade["label"], "drivers": drivers[:4]}
+    c_ = d["Close"].to_numpy(dtype=float)
+    recent_jump = bool((c_[-5:] / c_[-6:-1] - 1 >= JUMP_RET).any())
+    return {"prob": round(float(prob) * 100, 1), "pct": round(pct), "grade": grade["label"], "drivers": drivers[:4],
+            "recent_jump": recent_jump}
 
 
 def math_pow10(v):
