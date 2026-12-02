@@ -266,8 +266,7 @@ def accumulation_score(d: pd.DataFrame):
     s_absorb = lin(vr, 1.2, 3.0) * (0.5 * tight + 0.5 * flat)
     busy_days = int((v[-10:] > vol_base * 1.2).sum())  # 최근 10일 중 거래량이 많았던 날 수
     if s_absorb >= 0.45:
-        reasons.append(f"최근 10일 거래량이 평소의 {vr:.1f}배인데 주가는 {ret10 * 100:+.1f}%만 움직임 "
-                       f"(10일 중 {busy_days}일 거래량 증가)")
+        reasons.append(f"거래 {vr:.1f}배 늘었는데 주가는 {ret10 * 100:+.0f}%")
 
     # ---- 2) OBV 다이버전스: 오른 날에 거래가 몰리는데 주가는 횡보
     sign = np.sign(np.diff(c))
@@ -276,7 +275,7 @@ def accumulation_score(d: pd.DataFrame):
     ret20 = c[-1] / c[-21] - 1
     s_obv = lin(obv_norm, 0.05, 0.45) * lin(abs(ret20), 0.28, 0.08)
     if s_obv >= 0.45:
-        reasons.append(f"20일간 주가는 {ret20 * 100:+.1f}%인데 OBV는 뚜렷하게 상승 (순매수 거래량 비중 {obv_norm * 100:.0f}%)")
+        reasons.append("오른 날에 거래가 몰림")
 
     # ---- 3) Chaikin Money Flow (20일)
     hl = np.where(h > l, h - l, np.nan)
@@ -284,7 +283,7 @@ def accumulation_score(d: pd.DataFrame):
     cmf = (mfm[-20:] * v[-20:]).sum() / max(v[-20:].sum(), 1e-9)
     s_cmf = lin(cmf, 0.0, 0.25)
     if s_cmf >= 0.5:
-        reasons.append(f"자금 흐름(CMF) {cmf:+.2f} - 종가가 주로 일중 범위 위쪽에서 형성")
+        reasons.append("종가가 주로 고가 쪽에서 끝남")
 
     # ---- 4) 대량 거래일의 종가 위치
     base50 = v[-70:-20].mean()
@@ -294,13 +293,13 @@ def accumulation_score(d: pd.DataFrame):
     clv_big = float(clv[-20:][big].mean()) if n_big else 0.5
     s_clv = lin(clv_big, 0.5, 0.8) * min(n_big, 3) / 3
     if s_clv >= 0.45:
-        reasons.append(f"거래량이 터진 {n_big}일의 종가가 평균적으로 일중 범위의 상위 {100 - clv_big * 100:.0f}% 지점에서 마감")
+        reasons.append(f"거래 터진 {n_big}일, 종가가 높게 마감")
 
     # ---- 5) 저점 유지
     low_recent, low_prev = l[-10:].min(), l[-30:-10].min()
     s_support = lin(low_recent / low_prev, 0.95, 1.02)
     if s_support >= 0.7 and vr >= 1.3:
-        reasons.append("거래량이 실리는데도 직전 저점을 깨지 않음")
+        reasons.append("거래가 늘어도 저점을 안 깸")
 
     # ---- 6) 상승일/하락일 거래량 비율
     up = v[1:][-20:][sign[-20:] > 0].sum()
@@ -308,7 +307,7 @@ def accumulation_score(d: pd.DataFrame):
     ud = up / dn if dn > 0 else 3.0
     s_updown = lin(ud, 1.0, 2.2)
     if s_updown >= 0.6:
-        reasons.append(f"오른 날 거래량이 내린 날의 {ud:.1f}배")
+        reasons.append(f"오른 날 거래가 내린 날의 {ud:.1f}배")
 
     parts = {"absorb": s_absorb, "obv": s_obv, "cmf": s_cmf,
              "clv": s_clv, "support": s_support, "updown": s_updown}
@@ -319,7 +318,7 @@ def accumulation_score(d: pd.DataFrame):
     if ret20 > 0.35 or day_chg > 0.12:
         score *= 0.6
         flags.append("already_moved")
-        cautions.append(f"이미 많이 움직임 (20일 {ret20 * 100:+.0f}%, 당일 {day_chg * 100:+.1f}%) - 점수를 40% 깎음")
+        cautions.append(f"이미 많이 오름 (20일 {ret20 * 100:+.0f}%)")
     # 20일 고점까지 남은 거리 (돌파 직전인지 참고용)
     high20 = h[-20:].max()
     to_high = high20 / c[-1] - 1
@@ -327,17 +326,17 @@ def accumulation_score(d: pd.DataFrame):
     # ---- 반대 근거: 이 신호가 틀릴 수 있는 이유
     dollar10 = float((c[-10:] * v[-10:]).mean())
     if vr >= 1.5 and busy_days <= 3:
-        cautions.append(f"거래량 증가가 10일 중 {busy_days}일에만 몰림 - 꾸준한 매집보다는 일회성 거래일 수 있음")
+        cautions.append(f"거래 증가가 {busy_days}일에만 몰림")
     if ud < 1.0:
-        cautions.append(f"내린 날 거래량이 오른 날보다 많음 ({ud:.1f}배) - 파는 쪽이 더 적극적일 수 있음")
+        cautions.append("내린 날 거래가 더 많음")
     if cmf < -0.05:
-        cautions.append(f"자금 흐름(CMF) {cmf:+.2f} - 종가가 주로 일중 범위 아래쪽에서 형성")
+        cautions.append("종가가 주로 저가 쪽에서 끝남")
     if to_high > 0.15:
-        cautions.append(f"20일 고점까지 {to_high * 100:.0f}% 남음 - 돌파까지 거리가 멂")
+        cautions.append(f"20일 고점까지 {to_high * 100:.0f}% 남음")
     if dollar10 < 500_000:
-        cautions.append(f"하루 거래대금 약 ${dollar10:,.0f} - 원하는 가격에 사고팔기 어려울 수 있음")
+        cautions.append(f"거래대금 적음 (하루 ${dollar10:,.0f})")
     if c[-1] < 1.0:
-        cautions.append("주가 1달러 미만 - 상장 유지 요건 미달, 주식병합 위험이 있는 구간")
+        cautions.append("1달러 미만 (상장폐지 위험 구간)")
 
     metrics = {
         "dollar10": round(dollar10), "range60": round(float(rng[-60:].mean() * 100), 2),
@@ -404,17 +403,16 @@ def technicals(d: pd.DataFrame):
     x520, x2060 = cross(s5, s20, 5), cross(s20, s60, 10)
     vals["cross_5_20"], vals["cross_20_60"] = x520, x2060
 
-    add("above20", "주가가 20일선 위", price > ma[20], f"20일선 ${ma[20]:.2f} 대비 {vals['vs_ma20']:+.1f}%")
-    add("ma20up", "20일선이 오르는 중", slope20 > 0.3, f"5일 전보다 {slope20:+.1f}%")
-    add("align", "이동평균선 정배열 (5 > 20 > 60)", align in ("정배열", "단기 정배열"),
-        align + (" · 5/20 골든크로스 발생" if x520 > 0 else " · 5/20 데드크로스 발생" if x520 < 0 else ""))
+    add("above20", "20일선 위", price > ma[20], f"{vals['vs_ma20']:+.1f}%")
+    add("ma20up", "20일선 상승", slope20 > 0.3, f"5일간 {slope20:+.1f}%")
+    add("align", "정배열", align in ("정배열", "단기 정배열"),
+        align + (" · 골든크로스" if x520 > 0 else " · 데드크로스" if x520 < 0 else ""))
 
     # ---- 매집 구간 평균단가: 최근 20일 거래량 가중 평균가 (이 구간에서 산 물량의 평균 매입가 추정)
     typ = (h + l + c) / 3
     avwap = float((typ[-20:] * v[-20:]).sum() / max(v[-20:].sum(), 1e-9))
     vals["avwap20"], vals["vs_avwap20"] = round(avwap, 4), round((price / avwap - 1) * 100, 1)
-    add("avwap", "주가가 매집 구간 평균단가 위", price >= avwap,
-        f"최근 20일 거래량 가중 평균가 ${avwap:.2f} 대비 {vals['vs_avwap20']:+.1f}%")
+    add("avwap", "평균단가 위", price >= avwap, f"{vals['vs_avwap20']:+.1f}%")
 
     # ---- 볼린저 밴드 (20일, 2σ)
     win = np.lib.stride_tricks.sliding_window_view(c[-min(n, 139):], 20)
@@ -423,8 +421,7 @@ def technicals(d: pd.DataFrame):
     sd = float(c[-20:].std())
     pb = (price - (ma[20] - 2 * sd)) / (4 * sd) if sd > 0 else 0.5
     vals.update({"bb_width": round(float(widths[-1]) * 100, 1), "bb_width_pct": round(bb_pct), "bb_b": round(float(pb), 2)})
-    add("squeeze", "볼린저 밴드 수축 (변동성 응축)", bb_pct <= 25,
-        f"밴드 폭 {widths[-1] * 100:.1f}% - 최근 {len(widths)}일 중 하위 {bb_pct:.0f}%")
+    add("squeeze", "변동폭 줄어듦", bb_pct <= 25, f"하위 {bb_pct:.0f}%")
 
     # ---- RSI(14, Wilder)
     diff = np.diff(c[-121:])
@@ -434,9 +431,9 @@ def technicals(d: pd.DataFrame):
         au, ad = (au * 13 + up[i]) / 14, (ad * 13 + dn[i]) / 14
     rsi = 100.0 if ad == 0 else 100 - 100 / (1 + au / ad)
     vals["rsi"] = round(float(rsi), 1)
-    add("rsi", "RSI 45~70 (힘은 있고 과열은 아님)", 45 <= rsi <= 70, f"RSI {rsi:.0f}")
+    add("rsi", "RSI 적당", 45 <= rsi <= 70, f"{rsi:.0f}")
     if rsi > 75:
-        cautions.append(f"RSI {rsi:.0f} - 단기 과열 구간")
+        cautions.append(f"RSI {rsi:.0f} (단기 과열)")
 
     # ---- MACD (12, 26, 9)
     seg = c[-200:]
@@ -445,8 +442,7 @@ def technicals(d: pd.DataFrame):
     hist = macd - sig
     vals.update({"macd": round(float(macd[-1]), 4), "macd_signal": round(float(sig[-1]), 4), "macd_hist": round(float(hist[-1]), 4)})
     rising = hist[-1] > hist[-2] > hist[-3]
-    add("macd", "MACD 상승 전환", macd[-1] > sig[-1] or rising,
-        ("MACD가 시그널선 위" if macd[-1] > sig[-1] else "MACD가 시그널선 아래") + (" · 히스토그램 3일 연속 증가" if rising else ""))
+    add("macd", "MACD 상승", macd[-1] > sig[-1] or rising, "시그널 위" if macd[-1] > sig[-1] else "시그널 아래")
 
     # ---- 고점까지 거리
     high20 = float(h[-20:].max())
@@ -455,7 +451,7 @@ def technicals(d: pd.DataFrame):
     vals.update({"high20": round(high20, 4), "to_high20": round(to_high, 1),
                  "period_days": n, "from_period_high": round((price / hi_all - 1) * 100, 1),
                  "range_pos": round((price - lo_all) / max(hi_all - lo_all, 1e-9) * 100)})
-    add("nearhigh", "20일 고점 3% 이내 (돌파 임박)", to_high <= 3.0, f"20일 고점 ${high20:.2f}까지 {to_high:.1f}%")
+    add("nearhigh", "고점 근처", to_high <= 3.0, f"{to_high:.1f}% 남음")
 
     # ---- 매물대 (최근 60일 가격대별 거래량)
     k = min(n, 60)
@@ -465,19 +461,18 @@ def technicals(d: pd.DataFrame):
     poc = float(centers[prof.argmax()])
     overhead = float(prof[centers > price].sum() / max(prof.sum(), 1e-9) * 100)
     vals.update({"poc": round(poc, 4), "overhead": round(overhead)})
-    add("overhead", "위쪽 매물 부담이 적음", overhead <= 35,
-        f"최근 60일 거래량의 {overhead:.0f}%가 현재가보다 위에서 체결 · 최대 매물대 ${poc:.2f}")
+    add("overhead", "위 매물 적음", overhead <= 35, f"위에 {overhead:.0f}%")
 
     # ---- ATR(14)
     tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
     vals["atr_pct"] = round(float(tr[-14:].mean() / price * 100), 1)
 
     if align == "역배열":
-        cautions.append("이동평균선 역배열 (5 < 20 < 60) - 아직 하락 추세 안에 있음")
+        cautions.append("하락 추세 (역배열)")
     if vals["vs_ma20"] > 15:
-        cautions.append(f"20일선과 {vals['vs_ma20']:+.0f}% 벌어짐 - 이격이 커서 되돌림이 나오기 쉬움")
+        cautions.append(f"20일선과 {vals['vs_ma20']:+.0f}% 벌어짐")
     if x520 < 0:
-        cautions.append("최근 5일 안에 5/20일선 데드크로스 발생")
+        cautions.append("최근 데드크로스")
 
     return {"vals": vals, "checks": checks, "timing": sum(x["ok"] for x in checks),
             "timing_max": len(checks), "cautions": cautions}
@@ -553,10 +548,9 @@ def apply_offex(item, ox):
     if bonus >= 1:
         item["score"] += bonus
         item["flags"].append("offex")
-        item["reasons"].append(f"장외(다크풀 포함) 체결 비중이 {ox['base']:.0f}% → {ox['recent']:.0f}%로 늘었는데 주가는 조용함 "
-                               f"(+{bonus:.0f}점)")
+        item["reasons"].append(f"장외 거래 비중 {ox['base']:.0f}% → {ox['recent']:.0f}%")
     elif ox["rise"] <= -8:
-        item["cautions"].append(f"장외 체결 비중이 {ox['base']:.0f}% → {ox['recent']:.0f}%로 줄어듦 - 거래소에서 드러난 거래가 늘어난 것")
+        item["cautions"].append(f"장외 거래 비중 {ox['base']:.0f}% → {ox['recent']:.0f}%로 감소")
 
 
 # --------------------------------------------------------------------------
@@ -642,18 +636,15 @@ def apply_sec(item, info):
     if info["offering"]:
         item["score"] -= CONFIG["offering_penalty"]
         item["flags"].append("offering")
-        item["cautions"].insert(0, f"최근 증자 관련 공시({info['offering']['form']}, {info['offering']['date']}) - "
-                                   f"거래량 증가가 증자 물량 때문일 수 있음 (−{CONFIG['offering_penalty']}점)")
+        item["cautions"].insert(0, f"최근 증자 공시 ({info['offering']['date']})")
     elif info["shelf"]:
         item["score"] -= CONFIG["shelf_penalty"]
         item["flags"].append("shelf")
-        item["cautions"].insert(0, f"선반등록({info['shelf']['form']}, {info['shelf']['date']}) 있음 - "
-                                   f"언제든 증자할 수 있는 상태 (−{CONFIG['shelf_penalty']}점)")
+        item["cautions"].insert(0, "언제든 증자 가능 (선반등록)")
     if info["insider_buy"]:
         item["score"] += CONFIG["insider_bonus"]
         item["flags"].append("insider")
-        item["reasons"].insert(0, f"최근 45일 내 내부자 장내매수 {info['insider_buy']}건, 약 ${info['insider_usd']:,} "
-                                  f"(+{CONFIG['insider_bonus']}점)")
+        item["reasons"].insert(0, f"내부자가 직접 매수 {info['insider_buy']}건 (${info['insider_usd']:,})")
 
 
 # --------------------------------------------------------------------------
@@ -811,9 +802,9 @@ def run():
             rel = round(it["metrics"]["ret20"] - iwm20, 1)
             it["metrics"]["rel20"] = rel
             if rel >= 8:
-                it["reasons"].append(f"최근 20일 소형주 지수(IWM)보다 {rel:+.0f}%p 강함")
+                it["reasons"].append(f"시장보다 {rel:+.0f}%p 강함")
             elif rel <= -10:
-                it["cautions"].append(f"최근 20일 소형주 지수(IWM)보다 {rel:+.0f}%p 약함 - 시장보다 못 버티는 중")
+                it["cautions"].append(f"시장보다 {rel:+.0f}%p 약함")
         d = bars[it["ticker"]]
         apply_offex(it, offex_metrics(d, len(d) - 1, it["ticker"], finra))
     items.sort(key=lambda x: x["score"], reverse=True)
@@ -1318,29 +1309,29 @@ def event_study(bars):
     """실제 급등일 하나하나의 '전날까지 차트'를 모아, 같은 종목의 아무 날과 비교해 공통점을 찾는다."""
     rng_ = np.random.default_rng(1)
     CONDS = [
-        ("전날 거래량이 평소 2배 이상", lambda f, e: e["prev_rv"] >= 2),
-        ("최근 3일 안에 '거래량 2배↑인데 등락 ±5% 이내'인 날", lambda f, e: e["quiet_hv3"]),
-        ("최근 5일 거래량이 평소의 1.5배 이상", lambda f, e: f["5일 거래량/평소"] >= 1.5),
-        ("최근 5일 거래량이 평소의 70% 미만 (거래 마름)", lambda f, e: f["5일 거래량/평소"] < 0.7),
-        ("최근 10일 거래량 늘었는데 주가 ±7% 이내 (처음 생각한 조건)", lambda f, e: f["10일 거래량/평소"] >= 1.5 and abs(f["10일 등락%"]) <= 7),
-        ("볼린저 밴드 폭이 최근 하위 20% (수축)", lambda f, e: f["볼린저 폭 순위%"] <= 20),
-        ("20일 고점 5% 이내", lambda f, e: f["20일 고점까지%"] <= 5),
-        ("120일 고점보다 40% 이상 아래", lambda f, e: f["120일 고점 대비%"] <= -40),
-        ("주가가 20일선 위", lambda f, e: f["20일선 대비%"] > 0),
-        ("20일선보다 10% 이상 아래", lambda f, e: f["20일선 대비%"] <= -10),
-        ("RSI 35 미만 (과매도)", lambda f, e: f["RSI"] < 35),
+        ("어제 거래 2배 이상", lambda f, e: e["prev_rv"] >= 2),
+        ("최근 3일 내 거래만 터진 날", lambda f, e: e["quiet_hv3"]),
+        ("5일 거래 1.5배 이상", lambda f, e: f["5일 거래량/평소"] >= 1.5),
+        ("거래가 마른 상태", lambda f, e: f["5일 거래량/평소"] < 0.7),
+        ("10일간 거래 늘고 주가 그대로", lambda f, e: f["10일 거래량/평소"] >= 1.5 and abs(f["10일 등락%"]) <= 7),
+        ("변동폭이 줄어든 상태", lambda f, e: f["볼린저 폭 순위%"] <= 20),
+        ("고점 근처 (5% 이내)", lambda f, e: f["20일 고점까지%"] <= 5),
+        ("고점에서 −40% 이상", lambda f, e: f["120일 고점 대비%"] <= -40),
+        ("20일선 위", lambda f, e: f["20일선 대비%"] > 0),
+        ("20일선보다 −10% 아래", lambda f, e: f["20일선 대비%"] <= -10),
+        ("RSI 35 미만", lambda f, e: f["RSI"] < 35),
         ("RSI 65 초과", lambda f, e: f["RSI"] > 65),
-        ("최근 5일 −10% 이하로 빠짐", lambda f, e: f["5일 등락%"] <= -10),
-        ("최근 5일 +10% 이상 오름", lambda f, e: f["5일 등락%"] >= 10),
-        ("3일 연속 상승 마감", lambda f, e: e["up3"]),
-        ("OBV 순매수 비중 0.25 이상", lambda f, e: f["OBV 순매수 비중"] >= 0.25),
-        ("CMF +0.1 이상", lambda f, e: f["CMF"] >= 0.1),
-        ("최근 120일에 급등일이 1번 이상 있었음", lambda f, e: f["최근 120일 급등일 횟수"] >= 1),
-        ("최근 120일에 급등일이 3번 이상 있었음", lambda f, e: f["최근 120일 급등일 횟수"] >= 3),
+        ("5일간 −10% 이하", lambda f, e: f["5일 등락%"] <= -10),
+        ("5일간 +10% 이상", lambda f, e: f["5일 등락%"] >= 10),
+        ("3일 연속 상승", lambda f, e: e["up3"]),
+        ("오른 날 거래 몰림 (OBV)", lambda f, e: f["OBV 순매수 비중"] >= 0.25),
+        ("종가가 고가 쪽 (CMF)", lambda f, e: f["CMF"] >= 0.1),
+        ("최근 급등 1번 이상", lambda f, e: f["최근 120일 급등일 횟수"] >= 1),
+        ("최근 급등 3번 이상", lambda f, e: f["최근 120일 급등일 횟수"] >= 3),
         ("주가 2달러 미만", lambda f, e: f["주가(로그)"] < np.log10(2)),
         ("주가 5달러 미만", lambda f, e: f["주가(로그)"] < np.log10(5)),
-        ("하루 거래대금 100만 달러 미만", lambda f, e: f["거래대금(로그)"] < 6),
-        ("평소 하루 변동폭 6% 이상", lambda f, e: f["60일 평균 변동폭%"] >= 6),
+        ("거래대금 적음", lambda f, e: f["거래대금(로그)"] < 6),
+        ("하루 6% 이상 움직임", lambda f, e: f["60일 평균 변동폭%"] >= 6),
     ]
 
     def extras(c, v, i):
@@ -1427,18 +1418,18 @@ def event_study(bars):
 # 급등 전조 점수: 연구 모드가 저장한 모델(model.json)을 오늘 데이터에 적용
 # --------------------------------------------------------------------------
 DRIVER_TEXT = {
-    "60일 평균 변동폭%": "평소 하루 변동폭 {v:.1f}%", "하루 변동폭 ATR%": "최근 하루 변동폭 {v:.1f}%",
-    "볼린저 폭 순위%": "볼린저 밴드 폭 순위 하위 {v:.0f}%", "5일 거래량/평소": "최근 5일 거래량 평소의 {v:.1f}배",
-    "10일 거래량/평소": "최근 10일 거래량 평소의 {v:.1f}배", "10일 중 최대 하루 거래량 배수": "10일 중 최대 하루 거래량 {v:.1f}배",
-    "거래량 많은 날 수(10일)": "10일 중 거래량 많은 날 {v:.0f}일", "최근 120일 급등일 횟수": "최근 120일 급등일 {v:.0f}번",
+    "60일 평균 변동폭%": "하루 {v:.0f}%씩 움직임", "하루 변동폭 ATR%": "요즘 하루 {v:.0f}%씩 움직임",
+    "볼린저 폭 순위%": "변동폭이 줄어든 상태", "5일 거래량/평소": "5일 거래 {v:.1f}배",
+    "10일 거래량/평소": "10일 거래 {v:.1f}배", "10일 중 최대 하루 거래량 배수": "하루 최대 거래 {v:.1f}배",
+    "거래량 많은 날 수(10일)": "10일 중 거래량 많은 날 {v:.0f}일", "최근 120일 급등일 횟수": "최근 급등 {v:.0f}번",
     "20일선 대비%": "20일선 대비 {v:+.1f}%", "60일선 대비%": "60일선 대비 {v:+.1f}%", "20일선 기울기%": "20일선 기울기 {v:+.1f}%",
-    "120일 고점 대비%": "120일 고점 대비 {v:+.0f}%", "20일 고점까지%": "20일 고점까지 {v:.1f}%",
+    "120일 고점 대비%": "고점에서 {v:+.0f}%", "20일 고점까지%": "20일 고점까지 {v:.1f}%",
     "5일 등락%": "5일 등락 {v:+.1f}%", "10일 등락%": "10일 등락 {v:+.1f}%", "20일 등락%": "20일 등락 {v:+.1f}%", "60일 등락%": "60일 등락 {v:+.0f}%",
     "RSI": "RSI {v:.0f}", "CMF": "CMF {v:+.2f}", "OBV 순매수 비중": "OBV 순매수 비중 {v:+.2f}", "상승/하락 거래량": "상승/하락 거래량 {v:.1f}배",
     "위쪽 매물%": "위쪽 매물 {v:.0f}%", "매집단가 대비%": "매집 평균단가 대비 {v:+.1f}%",
     "대량일 종가 위치": "대량일 종가 위치 {v:.2f}", "저점 유지": "저점 유지 {v:.2f}",
-    "전날 거래량/평소": "전날 거래량 평소의 {v:.1f}배", "전날 등락%": "전날 등락 {v:+.1f}%",
-    "최근 3일 조용한 대량거래일": "최근 3일 안에 거래량만 터지고 주가는 조용했던 날 있음",
+    "전날 거래량/평소": "어제 거래 {v:.1f}배", "전날 등락%": "전날 등락 {v:+.1f}%",
+    "최근 3일 조용한 대량거래일": "거래만 터진 날 있음",
 }
 
 
@@ -1465,9 +1456,9 @@ def precursor(model, d):
     px_, dv_ = 10 ** f["주가(로그)"], 10 ** f["거래대금(로그)"]
     ji, jd = model["features"].index("주가(로그)"), model["features"].index("거래대금(로그)")
     if contrib[ji] > 0.05:
-        drivers.append(f"낮은 주가 (${px_:.2f})")
+        drivers.append(f"싼 주가 ${px_:.2f}")
     if contrib[jd] > 0.05:
-        drivers.append(f"적은 거래대금 (하루 약 ${dv_:,.0f})")
+        drivers.append("거래대금 적음")
     c_ = d["Close"].to_numpy(dtype=float)
     recent_jump = bool((c_[-5:] / c_[-6:-1] - 1 >= JUMP_RET).any())
     return {"prob": round(float(prob) * 100, 1), "pct": round(pct), "grade": grade["label"], "drivers": drivers[:4],
@@ -1612,10 +1603,9 @@ def run_longterm(debug):
             "sector": r.get("sector"), "industry": r.get("industry"), "price": r.get("close"),
             "market_cap": r.get("market_cap_basic"), "score": round(total),
             "groups": {g: round(x) for g, x in g_score.items()}, "factors": factors,
-            "reasons": [f"{f['label']} {f['text']} · 같은 업종 상위 {max(1, 100 - f['pct'])}% (업종 중간 {f['sector_median']})" for f in strong[:5]],
-            "cautions": (["이익이 최근 1년에 비정상적으로 크게 잡혔을 수 있음 (EPS 급증, 매우 낮은 PER, 또는 매우 높은 순이익률) - "
-                          "자산 매각·세금 효과 같은 일회성 이익인지 재무제표에서 확인 필요"] if oneoff else [])
-                         + [f"{f['label']} {f['text']} · 같은 업종 하위 {max(1, f['pct'])}% (업종 중간 {f['sector_median']})" for f in weak[:4]],
+            "reasons": [f"{f['label']} {f['text']} · 업종 상위 {max(1, 100 - f['pct'])}%" for f in strong[:4]],
+            "cautions": (["이익이 일시적으로 커 보일 수 있음"] if oneoff else [])
+                         + [f"{f['label']} {f['text']} · 업종 하위 {max(1, f['pct'])}%" for f in weak[:3]],
             "perf": {k: r.get(f) for k, f in (("1m", "Perf.1M"), ("3m", "Perf.3M"), ("1y", "Perf.Y"), ("5y", "Perf.5Y"))},
             "dividend_yield": r.get("dividends_yield_current", r.get("dividend_yield_recent")),
         })
@@ -1656,8 +1646,7 @@ def run_longterm(debug):
                         "rev_up_years": sum(1 for a, b in zip(yrs, yrs[1:]) if b["rev"] > a["rev"]), "spans": n_,
                         "profit_years": sum(1 for y in yrs if (y["ni"] or 0) > 0), "years": len(yrs)}
                     s_ = it["annual_summary"]
-                    it["reasons"].append(f"최근 {s_['years']}개 회계연도 중 매출이 늘어난 해 {s_['rev_up_years']}/{s_['spans']}, 흑자인 해 {s_['profit_years']}/{s_['years']}"
-                                         + (f", 매출 연평균 {s_['rev_cagr']:+.1f}%" if s_["rev_cagr"] is not None else ""))
+                    it["oneoff"] = bool(it["cautions"] and "일시적" in it["cautions"][0])
             except Exception as e:
                 debug.setdefault("lt_annual_err", []).append(f"{sym}: {e}"[:120])
             time.sleep(0.3)
