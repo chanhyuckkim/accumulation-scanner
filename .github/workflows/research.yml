@@ -1,0 +1,37 @@
+name: 급등 전조 연구 (수동)
+
+on:
+  workflow_dispatch: {}
+  push:                    # run/research.txt 파일이 바뀌면 바로 실행 (버튼 대신 쓰는 수동 실행 장치)
+    paths: ["run/research.txt"]
+
+permissions:
+  contents: write
+
+# 세 작업(정밀/실시간/검증)이 동시에 저장하다 충돌하지 않도록 한 줄로 세움
+concurrency:
+  group: scan-data
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 연구
+        run: python scanner/scan.py --mode research
+      - name: 결과 저장
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          git add docs/data
+          git diff --cached --quiet && exit 0
+          git commit -m "research $(date -u +%Y-%m-%dT%H:%M)"
+          git pull --rebase
+          git push

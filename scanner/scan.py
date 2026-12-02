@@ -1023,6 +1023,143 @@ def run_backtest():
 
 
 # --------------------------------------------------------------------------
+# 연구: '뉴스/공시성 급등일' 직전에 실제로 어떤 특징이 있었나
+#   급등일 = 하루에 종가 +15% 이상 오르고 거래량이 20일 평균의 3배 이상인 날 (뉴스·공시가 터진 날로 간주)
+#   목표   = 오늘 종가에 사면, 앞으로 10거래일 안에 그런 날이 오는가
+#   매매 가정 = 급등일 종가에 팔고, 10일 안에 급등일이 없으면 10일째 종가에 판다
+# --------------------------------------------------------------------------
+JUMP_RET, JUMP_VOL, R_H = 0.15, 3.0, 10
+
+
+def research_features(d, i):
+    """i번째 봉까지의 정보만으로 만든 특징들"""
+    w = d.iloc[max(0, i - 249):i + 1]
+    sc = accumulation_score(w.iloc[-80:])
+    tv = technicals(w)["vals"]
+    m, p = sc["metrics"], sc["parts"]
+    c, v, h = (w[k].to_numpy(dtype=float) for k in ["Close", "Volume", "High"])
+    dr = c[1:] / c[:-1] - 1
+    base = v[-60:-10].mean()
+    return {
+        "매집점수(현재 공식)": sc["score"],
+        "10일 거래량/평소": m["vol_ratio"], "5일 거래량/평소": v[-5:].mean() / base,
+        "10일 중 최대 하루 거래량 배수": v[-10:].max() / base, "거래량 많은 날 수(10일)": m["busy_days"],
+        "5일 등락%": (c[-1] / c[-6] - 1) * 100, "10일 등락%": m["ret10"], "20일 등락%": m["ret20"],
+        "60일 등락%": (c[-1] / c[-61] - 1) * 100,
+        "OBV 순매수 비중": m["obv_norm"], "CMF": m["cmf"], "상승/하락 거래량": min(m["updown"], 6),
+        "대량일 종가 위치": p["clv"], "저점 유지": p["support"],
+        "RSI": tv["rsi"], "20일선 대비%": tv["vs_ma20"], "60일선 대비%": tv["vs_ma60"] or 0.0,
+        "20일선 기울기%": tv["ma20_slope"], "볼린저 폭 순위%": tv["bb_width_pct"],
+        "20일 고점까지%": tv["to_high20"], "120일 고점 대비%": (c[-1] / h[-120:].max() - 1) * 100,
+        "위쪽 매물%": tv["overhead"], "매집단가 대비%": tv["vs_avwap20"],
+        "하루 변동폭 ATR%": tv["atr_pct"], "60일 평균 변동폭%": m["range60"],
+        "주가(로그)": float(np.log10(c[-1])), "거래대금(로그)": float(np.log10(max(m["dollar10"], 1))),
+        "최근 120일 급등일 횟수": int((dr[-120:] >= JUMP_RET).sum()),
+        "기술적 위치 개수": 0,   # 아래에서 채움
+    }
+
+
+def run_research():
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+
+    rows = [r for r in stage1_universe()
+            if r.get("name") and "/" not in r["name"] and not is_spac(r)
+            and (r.get("average_volume_10d_calc") or 0) * (r.get("close") or 0) >= CONFIG["min_dollar_volume"]]
+    random.Random(42).shuffle(rows)
+    bars = fetch_bars([r["name"] for r in rows[:700]], period="2y")
+
+    X, Y, RET, DD, DAY, names = [], [], [], [], [], None
+    for t, d in bars.items():
+        c, l, v = (d[k].to_numpy(dtype=float) for k in ["Close", "Low", "Volume"])
+        for i in range(130, len(d) - R_H, 3):
+            try:
+                f = research_features(d, i)
+            except Exception:
+                continue
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or c[i] < CONFIG["min_price"] or f["거래대금(로그)"] < np.log10(150_000):
+                continue
+            vavg = v[i - 19:i + 1].mean()
+            jump = next((j for j in range(i + 1, i + R_H + 1)
+                         if c[j] / c[j - 1] - 1 >= JUMP_RET and v[j] >= JUMP_VOL * vavg), None)
+            exit_j = jump or i + R_H
+            names = names or list(f)
+            X.append([f[k] for k in names]); Y.append(1 if jump else 0)
+            RET.append(c[exit_j] / c[i] - 1); DD.append(l[i + 1:exit_j + 1].min() / c[i] - 1); DAY.append(d.index[i].toordinal())
+    X, Y, RET, DD, DAY = np.array(X, float), np.array(Y), np.array(RET), np.array(DD), np.array(DAY)
+    X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+    keep = [k for k in names if k != "기술적 위치 개수"]
+    X = X[:, [names.index(k) for k in keep]]; names = keep
+    cut = np.quantile(DAY, 0.65)
+    tr, te = DAY <= cut, DAY > cut
+
+    def stat(mask):
+        return {"n": int(mask.sum()), "event": round(float(Y[mask].mean() * 100), 1),
+                "avg": round(float(RET[mask].mean() * 100), 2), "median": round(float(np.median(RET[mask]) * 100), 2),
+                "win": round(float((RET[mask] > 0).mean() * 100)), "dd15": round(float((DD[mask] <= -0.15).mean() * 100), 1)}
+
+    out = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "tickers": len(bars),
+           "samples": int(len(Y)), "definition": f"급등일=하루 +{JUMP_RET:.0%} 이상 & 거래량 {JUMP_VOL:.0f}배 이상, {R_H}거래일 내",
+           "all": stat(np.ones(len(Y), bool)), "train": stat(tr), "test": stat(te)}
+
+    # 1) 특징별 5분위: 전체, 그리고 변동성(ATR) 3등분 안에서 본 평균 (변동성이 큰 종목이 원래 잘 튀는 효과를 걷어냄)
+    atr = X[:, names.index("하루 변동폭 ATR%")]
+    terc = np.digitize(atr, np.quantile(atr, [1 / 3, 2 / 3]))
+    feats = []
+    for j, k in enumerate(names):
+        q = np.quantile(X[:, j], [0.2, 0.4, 0.6, 0.8])
+        b = np.digitize(X[:, j], q)
+        ev = [round(float(Y[b == g].mean() * 100), 1) if (b == g).sum() else None for g in range(5)]
+        rt = [round(float(RET[b == g].mean() * 100), 2) if (b == g).sum() else None for g in range(5)]
+        adj = []
+        for g in range(5):
+            xs = [Y[(b == g) & (terc == z)].mean() for z in range(3) if ((b == g) & (terc == z)).sum() > 50]
+            adj.append(round(float(np.mean(xs) * 100), 1) if xs else None)
+        feats.append({"name": k, "cuts": [round(float(x), 2) for x in q], "event": ev, "event_vol_adj": adj, "ret": rt})
+    out["features"] = feats
+
+    # 2) 모델: 앞 65% 기간으로 학습, 뒤 35% 기간으로 검증
+    lo_, hi_ = np.quantile(X[tr], 0.01, axis=0), np.quantile(X[tr], 0.99, axis=0)
+    Z = np.clip(X, lo_, hi_)
+    mu, sd = Z[tr].mean(axis=0), Z[tr].std(axis=0) + 1e-9
+    Z = (Z - mu) / sd
+
+    def evaluate(score, label):
+        res = {"label": label, "auc": round(float(roc_auc_score(Y[te], score[te])), 3)}
+        for name_, q_ in (("top10", 0.90), ("top5", 0.95), ("top2", 0.98)):
+            m_ = te & (score >= np.quantile(score[te], q_))
+            res[name_] = stat(m_)
+        return res
+
+    models = []
+    ja = names.index("하루 변동폭 ATR%")
+    models.append(evaluate(Z[:, ja], "변동성(ATR)만"))
+    models.append(evaluate(X[:, names.index("매집점수(현재 공식)")], "현재 매집 점수"))
+    use = [j for j, k in enumerate(names) if k != "매집점수(현재 공식)"]
+    lr = LogisticRegression(C=0.3, max_iter=2000).fit(Z[tr][:, use], Y[tr])
+    p_lr = lr.predict_proba(Z[:, use])[:, 1]
+    models.append(evaluate(p_lr, "로지스틱 회귀(전체 특징)"))
+    gb = HistGradientBoostingClassifier(max_depth=3, max_iter=200, learning_rate=0.05, l2_regularization=1.0,
+                                        random_state=0).fit(X[tr][:, use], Y[tr])
+    p_gb = gb.predict_proba(X[:, use])[:, 1]
+    models.append(evaluate(p_gb, "그래디언트 부스팅(전체 특징)"))
+    out["models"] = models
+    out["logistic_coef"] = sorted([{"name": names[j], "coef": round(float(cf), 3)} for j, cf in zip(use, lr.coef_[0])],
+                                  key=lambda x: -abs(x["coef"]))
+    # 변동성이 비슷한 종목끼리 비교했을 때도 모델 상위가 나은가 (검증 기간, ATR 3등분별 상위 10%)
+    out["within_vol"] = []
+    for z, lab in enumerate(["변동성 낮음", "변동성 중간", "변동성 높음"]):
+        m0 = te & (terc == z)
+        if m0.sum() > 500:
+            m1 = m0 & (p_gb >= np.quantile(p_gb[m0], 0.90))
+            out["within_vol"].append({"group": lab, "all": stat(m0), "model_top10": stat(m1)})
+
+    (DATA_DIR / "research.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    log(json.dumps({k: out[k] for k in ("samples", "all", "test", "models", "within_vol")}, ensure_ascii=False, indent=1))
+
+
+# --------------------------------------------------------------------------
 # 데모/테스트용 가짜 데이터
 # --------------------------------------------------------------------------
 def synth(kind, seed, n=250):
@@ -1104,7 +1241,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     a = ap.parse_args()
     try:
@@ -1114,6 +1251,8 @@ if __name__ == "__main__":
             run_live(a.force)
         elif a.mode == "backtest":
             run_backtest()
+        elif a.mode == "research":
+            run_research()
         else:
             run()
     except Exception as e:
