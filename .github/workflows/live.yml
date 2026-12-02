@@ -6,6 +6,8 @@ on:
     # GitHub 사정으로 실제 간격은 10~20분 정도로 늦어질 수 있습니다.
     - cron: "*/10 13-21 * * 1-5"
   workflow_dispatch: {}
+  push:                    # run/live.txt 파일이 바뀌면 바로 실행
+    paths: ["run/live.txt"]
 
 permissions:
   contents: write
