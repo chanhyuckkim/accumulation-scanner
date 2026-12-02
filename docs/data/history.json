@@ -1,0 +1,1 @@
+[{"date": "2026-11-18", "ticker": "DEMO1", "name": "샘플 종목 1", "score": 82, "entry": 5.1, "last": 6.4, "ret": 25.5, "max_ret": 41.0, "min_ret": -4.2, "days": 10, "demo": true}, {"date": "2026-11-20", "ticker": "DEMO4", "name": "샘플 종목 4", "score": 71, "entry": 8.0, "last": 7.5, "ret": -6.3, "max_ret": 5.0, "min_ret": -11.0, "days": 8, "demo": true}]

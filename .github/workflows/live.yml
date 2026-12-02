@@ -1,0 +1,39 @@
+name: 실시간 스캔 (장중 10분마다)
+
+on:
+  schedule:
+    # 미국 정규장: 서머타임 13:30~20:00 UTC, 겨울 14:30~21:00 UTC. 장 시간이 아니면 프로그램이 알아서 건너뜁니다.
+    # GitHub 사정으로 실제 간격은 10~20분 정도로 늦어질 수 있습니다.
+    - cron: "*/10 13-21 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+# 세 작업(정밀/실시간/검증)이 동시에 저장하다 충돌하지 않도록 한 줄로 세움
+concurrency:
+  group: scan-data
+  cancel-in-progress: false
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 실시간 스캔
+        run: python scanner/scan.py --mode live
+      - name: 결과 저장
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          git add docs/data
+          git diff --cached --quiet && exit 0
+          git commit -m "live $(date -u +%Y-%m-%dT%H:%M)"
+          git pull --rebase
+          git push

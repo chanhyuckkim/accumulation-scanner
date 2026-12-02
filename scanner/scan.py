@@ -1,0 +1,1102 @@
+"""
+미국 소형주 '매집 흔적' 스캐너
+================================
+뉴스/공시가 나오기 전, 여러 날에 걸쳐 조용히 물량이 모이는 흔적을 점수화합니다.
+
+흐름
+  1단계  TradingView 스크리너로 미국 전 종목 중 소형주 + 최근 거래량이 늘어난 종목을 넓게 추림
+  2단계  후보별 일봉(약 6개월)을 받아 6개 지표로 매집 점수(0~100) 계산
+  3단계  점수 상위 종목은 SEC 공시 확인 (증자 위험 = 감점/경고, 내부자 장내매수 = 가점)
+  4단계  docs/data/latest.json, history.json 저장 -> 휴대폰 웹앱이 읽음
+
+실행
+  python scanner/scan.py                  일일 정밀 스캔 (장 마감 후)
+  python scanner/scan.py --mode live      장중 실시간 스캔 (가볍게, 10분마다)
+  python scanner/scan.py --mode backtest  과거 검증: 점수대별로 이후 10일간 실제 어떻게 됐는지 집계
+  python scanner/scan.py --demo           네트워크 없이 가짜 데이터로 화면 확인용 파일 생성
+
+주의: 투자 권유가 아니라 '살펴볼 후보'를 추리는 도구입니다.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import requests
+
+# --------------------------------------------------------------------------
+# 설정 (여기 숫자만 바꾸면 기준이 바뀝니다)
+# --------------------------------------------------------------------------
+CONFIG = {
+    # 1단계: 후보군
+    "min_market_cap": 5_000_000,        # 시가총액 하한 ($)
+    "max_market_cap": 2_000_000_000,    # 시가총액 상한 ($) - 소형주만
+    "min_price": 0.5,                   # 주가 하한 ($)
+    "min_dollar_volume": 150_000,       # 10일 평균 거래대금 하한 ($) - 너무 안 거래되는 종목 제외
+    "min_volume_ramp": 1.15,            # 10일 평균 거래량 / 60일 평균 거래량 하한
+    "perf_1m_range": (-20.0, 30.0),     # 최근 1개월 등락률 범위 (%) - 이미 급등/급락한 종목 제외
+    "max_candidates": 250,              # 2단계로 넘길 최대 종목 수
+
+    # 2단계: 점수 가중치 (합 100)
+    "weights": {
+        "absorb": 25,    # 거래량 증가 + 변동폭은 안 커짐 (물량 흡수)
+        "obv": 25,       # OBV 상승 + 주가 횡보 (다이버전스)
+        "cmf": 15,       # Chaikin Money Flow
+        "clv": 15,       # 대량 거래일의 종가 위치
+        "support": 10,   # 저점 유지
+        "updown": 10,    # 상승일 거래량 / 하락일 거래량
+    },
+
+    # 3단계: 공시
+    "sec_check_top": 40,         # SEC 공시를 확인할 상위 종목 수
+    "offering_penalty": 25,      # 최근 증자 공시가 있으면 감점
+    "shelf_penalty": 8,          # 선반등록(S-3 등)만 있으면 소폭 감점
+    "insider_bonus": 10,         # 내부자 장내매수 가점
+
+    # 장외(다크풀 포함) 거래 비중 - FINRA 일별 자료
+    "offex_bonus": 5,            # 장외 체결 비중이 늘면서 주가가 조용할 때 최대 가점
+    "offex_days": 30,            # 일일 스캔에서 받아올 거래일 수
+
+    # 출력
+    "min_score": 30,             # 이 점수 미만은 버림
+    "max_results": 60,
+    "history_top": 15,           # 매일 성과 추적에 기록할 상위 종목 수
+    "history_min_score": 50,
+    "history_track_days": 60,    # 기록 후 이 기간(달력일) 동안 수익률 갱신
+
+    # 장중 실시간
+    "live_hot_rvol": 3.0,            # '지금 터지는 중' 기준: 시간대 보정 거래량 배수
+    "live_hot_change": (-3.0, 5.0),  # 그런데 등락률은 이 범위 (%)
+    "live_min_dollar": 300_000,      # 오늘 지금까지 거래대금 하한 ($)
+    "live_ignite_rvol": 2.0,         # 매집 후보의 '점화' 기준 배수
+
+    # 과거 검증
+    "backtest_sample": 350,          # 무작위로 뽑을 소형주 수
+    "backtest_horizon": 10,          # 신호 후 며칠을 볼지 (거래일)
+}
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "docs" / "data"
+TV_URL = "https://scanner.tradingview.com/america/scan"
+SEC_UA = f"accumulation-scanner ({os.environ.get('SEC_CONTACT') or 'contact-not-set@example.com'})"
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def lin(x, lo, hi):
+    """x가 lo일 때 0, hi일 때 1 (lo > hi면 반대 방향). 범위 밖은 0~1로 자름."""
+    if x is None or not np.isfinite(x):
+        return 0.0
+    return float(np.clip((x - lo) / (hi - lo), 0.0, 1.0))
+
+
+# --------------------------------------------------------------------------
+# 1단계: TradingView 스크리너
+# --------------------------------------------------------------------------
+TV_CORE = ["name", "description", "close", "change", "volume",
+           "average_volume_10d_calc", "relative_volume_10d_calc",
+           "market_cap_basic", "exchange"]
+TV_OPTIONAL = ["average_volume_60d_calc", "average_volume_90d_calc", "Perf.1M",
+               "float_shares_outstanding", "sector"]
+
+
+def _tv_request(columns, extra_filters):
+    payload = {
+        "markets": ["america"],
+        "symbols": {"query": {"types": []}, "tickers": []},
+        "options": {"lang": "en"},
+        "columns": columns,
+        "filter": [
+            {"left": "type", "operation": "equal", "right": "stock"},
+            {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+            {"left": "market_cap_basic", "operation": "in_range",
+             "right": [CONFIG["min_market_cap"], CONFIG["max_market_cap"]]},
+            {"left": "close", "operation": "egreater", "right": CONFIG["min_price"]},
+            {"left": "average_volume_10d_calc", "operation": "egreater", "right": 20_000},
+        ] + extra_filters,
+        "sort": {"sortBy": "relative_volume_10d_calc", "sortOrder": "desc"},
+        "range": [0, 6000],
+    }
+    r = requests.post(TV_URL, json=payload, timeout=40,
+                      headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
+    r.raise_for_status()
+    return [dict(zip(columns, it["d"])) for it in r.json().get("data", [])]
+
+
+def stage1_universe():
+    """소형주 전체를 받아온다. 선택 항목 때문에 거절되면 단계적으로 단순화해서 재시도."""
+    attempts = [
+        (TV_CORE + TV_OPTIONAL, [{"left": "is_primary", "operation": "equal", "right": True}]),
+        (TV_CORE + TV_OPTIONAL, []),
+        (TV_CORE, []),
+    ]
+    last_err = None
+    for cols, extra in attempts:
+        try:
+            rows = _tv_request(cols, extra)
+            log(f"[1단계] 소형주 {len(rows)}개 수신 (항목 {len(cols)}개)")
+            return rows
+        except requests.HTTPError as e:
+            last_err = e
+            log(f"[1단계] 요청 거절({e.response.status_code}) - 단순화해서 재시도")
+    raise RuntimeError(f"TradingView 스크리너 요청 실패: {last_err}")
+
+
+def stage1_prefilter(rows):
+    out = []
+    lo, hi = CONFIG["perf_1m_range"]
+    for r in rows:
+        t = r.get("name") or ""
+        if not t or "/" in t:
+            continue
+        v10 = r.get("average_volume_10d_calc") or 0
+        base = r.get("average_volume_60d_calc") or r.get("average_volume_90d_calc")
+        price = r.get("close") or 0
+        if v10 * price < CONFIG["min_dollar_volume"]:
+            continue
+        if base:
+            ramp = v10 / base
+        else:                       # 장기 평균을 못 받았으면 오늘의 상대 거래량으로 대신
+            ramp = r.get("relative_volume_10d_calc") or 0
+        if ramp < CONFIG["min_volume_ramp"]:
+            continue
+        p1m = r.get("Perf.1M")
+        if p1m is not None and not (lo <= p1m <= hi):
+            continue
+        r["_ramp"] = ramp
+        out.append(r)
+    out.sort(key=lambda r: r["_ramp"], reverse=True)
+    out = out[: CONFIG["max_candidates"]]
+    log(f"[1단계] 거래량이 늘어난 후보 {len(out)}개")
+    return out
+
+
+# --------------------------------------------------------------------------
+# 2단계: 일봉 + 매집 점수
+# --------------------------------------------------------------------------
+def yahoo_symbol(t):
+    return t.replace(".", "-")
+
+
+def fetch_bars(tickers, period="1y"):
+    """{티커: DataFrame(Open, High, Low, Close, Volume)}"""
+    import yfinance as yf
+    bars = {}
+    syms = {yahoo_symbol(t): t for t in tickers}
+    names = list(syms)
+    for i in range(0, len(names), 50):
+        chunk = names[i:i + 50]
+        for attempt in range(3):
+            try:
+                df = yf.download(chunk, period=period, interval="1d", group_by="ticker",
+                                 auto_adjust=False, threads=True, progress=False)
+                break
+            except Exception as e:  # 일시적 차단 등
+                log(f"[2단계] 일봉 다운로드 오류({e}) - 재시도 {attempt + 1}")
+                time.sleep(5 * (attempt + 1))
+                df = None
+        if df is None or df.empty:
+            continue
+        for s in chunk:
+            try:
+                d = df[s] if isinstance(df.columns, pd.MultiIndex) else df
+                d = d[["Open", "High", "Low", "Close", "Volume"]].dropna()
+                d = d[d["Volume"] > 0]
+                if len(d) >= 75:
+                    bars[syms[s]] = d
+            except Exception:
+                continue
+        time.sleep(1)
+    log(f"[2단계] 일봉 확보 {len(bars)}/{len(tickers)}개")
+    return bars
+
+
+def accumulation_score(d: pd.DataFrame):
+    """일봉으로 매집 점수 계산. 반환: dict(score, parts, metrics, reasons, flags)"""
+    o, h, l, c, v = (d[k].to_numpy(dtype=float) for k in ["Open", "High", "Low", "Close", "Volume"])
+    W = CONFIG["weights"]
+    reasons, cautions, flags = [], [], []
+
+    # ---- 1) 물량 흡수: 거래량은 늘었는데 변동폭/주가는 그만큼 안 움직임
+    vol10 = v[-10:].mean()
+    vol_base = v[-60:-10].mean()
+    vr = vol10 / vol_base if vol_base > 0 else 0
+    rng = (h - l) / c                                  # 일중 변동폭(%)
+    rng_ratio = rng[-10:].mean() / max(rng[-60:-10].mean(), 1e-9)
+    ret10 = c[-1] / c[-11] - 1
+    tight = lin(rng_ratio, 1.7, 0.9)                   # 변동폭이 안 커질수록 1
+    flat = lin(abs(ret10), 0.25, 0.07)                 # 10일간 주가가 덜 움직일수록 1
+    s_absorb = lin(vr, 1.2, 3.0) * (0.5 * tight + 0.5 * flat)
+    busy_days = int((v[-10:] > vol_base * 1.2).sum())  # 최근 10일 중 거래량이 많았던 날 수
+    if s_absorb >= 0.45:
+        reasons.append(f"최근 10일 거래량이 평소의 {vr:.1f}배인데 주가는 {ret10 * 100:+.1f}%만 움직임 "
+                       f"(10일 중 {busy_days}일 거래량 증가)")
+
+    # ---- 2) OBV 다이버전스: 오른 날에 거래가 몰리는데 주가는 횡보
+    sign = np.sign(np.diff(c))
+    sv = sign * v[1:]
+    obv_norm = sv[-20:].sum() / max(v[-20:].sum(), 1e-9)   # -1 ~ +1
+    ret20 = c[-1] / c[-21] - 1
+    s_obv = lin(obv_norm, 0.05, 0.45) * lin(abs(ret20), 0.28, 0.08)
+    if s_obv >= 0.45:
+        reasons.append(f"20일간 주가는 {ret20 * 100:+.1f}%인데 OBV는 뚜렷하게 상승 (순매수 거래량 비중 {obv_norm * 100:.0f}%)")
+
+    # ---- 3) Chaikin Money Flow (20일)
+    hl = np.where(h > l, h - l, np.nan)
+    mfm = np.nan_to_num(((c - l) - (h - c)) / hl)
+    cmf = (mfm[-20:] * v[-20:]).sum() / max(v[-20:].sum(), 1e-9)
+    s_cmf = lin(cmf, 0.0, 0.25)
+    if s_cmf >= 0.5:
+        reasons.append(f"자금 흐름(CMF) {cmf:+.2f} - 종가가 주로 일중 범위 위쪽에서 형성")
+
+    # ---- 4) 대량 거래일의 종가 위치
+    base50 = v[-70:-20].mean()
+    clv = np.nan_to_num((c - l) / hl, nan=0.5)
+    big = v[-20:] > base50 * 1.5
+    n_big = int(big.sum())
+    clv_big = float(clv[-20:][big].mean()) if n_big else 0.5
+    s_clv = lin(clv_big, 0.5, 0.8) * min(n_big, 3) / 3
+    if s_clv >= 0.45:
+        reasons.append(f"거래량이 터진 {n_big}일의 종가가 평균적으로 일중 범위의 상위 {100 - clv_big * 100:.0f}% 지점에서 마감")
+
+    # ---- 5) 저점 유지
+    low_recent, low_prev = l[-10:].min(), l[-30:-10].min()
+    s_support = lin(low_recent / low_prev, 0.95, 1.02)
+    if s_support >= 0.7 and vr >= 1.3:
+        reasons.append("거래량이 실리는데도 직전 저점을 깨지 않음")
+
+    # ---- 6) 상승일/하락일 거래량 비율
+    up = v[1:][-20:][sign[-20:] > 0].sum()
+    dn = v[1:][-20:][sign[-20:] < 0].sum()
+    ud = up / dn if dn > 0 else 3.0
+    s_updown = lin(ud, 1.0, 2.2)
+    if s_updown >= 0.6:
+        reasons.append(f"오른 날 거래량이 내린 날의 {ud:.1f}배")
+
+    parts = {"absorb": s_absorb, "obv": s_obv, "cmf": s_cmf,
+             "clv": s_clv, "support": s_support, "updown": s_updown}
+    score = sum(parts[k] * W[k] for k in W)
+
+    # ---- 감점: 이미 움직인 종목
+    day_chg = c[-1] / c[-2] - 1
+    if ret20 > 0.35 or day_chg > 0.12:
+        score *= 0.6
+        flags.append("already_moved")
+        cautions.append(f"이미 많이 움직임 (20일 {ret20 * 100:+.0f}%, 당일 {day_chg * 100:+.1f}%) - 점수를 40% 깎음")
+    # 20일 고점까지 남은 거리 (돌파 직전인지 참고용)
+    high20 = h[-20:].max()
+    to_high = high20 / c[-1] - 1
+
+    # ---- 반대 근거: 이 신호가 틀릴 수 있는 이유
+    dollar10 = float((c[-10:] * v[-10:]).mean())
+    if vr >= 1.5 and busy_days <= 3:
+        cautions.append(f"거래량 증가가 10일 중 {busy_days}일에만 몰림 - 꾸준한 매집보다는 일회성 거래일 수 있음")
+    if ud < 1.0:
+        cautions.append(f"내린 날 거래량이 오른 날보다 많음 ({ud:.1f}배) - 파는 쪽이 더 적극적일 수 있음")
+    if cmf < -0.05:
+        cautions.append(f"자금 흐름(CMF) {cmf:+.2f} - 종가가 주로 일중 범위 아래쪽에서 형성")
+    if to_high > 0.15:
+        cautions.append(f"20일 고점까지 {to_high * 100:.0f}% 남음 - 돌파까지 거리가 멂")
+    if dollar10 < 500_000:
+        cautions.append(f"하루 거래대금 약 ${dollar10:,.0f} - 원하는 가격에 사고팔기 어려울 수 있음")
+    if c[-1] < 1.0:
+        cautions.append("주가 1달러 미만 - 상장 유지 요건 미달, 주식병합 위험이 있는 구간")
+
+    metrics = {
+        "dollar10": round(dollar10),
+        "vol_ratio": round(vr, 2), "busy_days": busy_days,
+        "ret10": round(ret10 * 100, 1), "ret20": round(ret20 * 100, 1),
+        "obv_norm": round(obv_norm, 2), "cmf": round(float(cmf), 2),
+        "updown": round(float(ud), 2), "to_high20": round(to_high * 100, 1),
+        "day_chg": round(day_chg * 100, 2),
+    }
+    return {"score": score, "parts": {k: round(x, 2) for k, x in parts.items()},
+            "metrics": metrics, "reasons": reasons, "cautions": cautions, "flags": flags}
+
+
+# --------------------------------------------------------------------------
+# 기술적 분석: 이동평균선, RSI, MACD, 볼린저 밴드, 매물대, 매집 구간 평균단가
+# --------------------------------------------------------------------------
+def _ema(x, k):
+    a, out = 2.0 / (k + 1), np.empty(len(x))
+    out[0] = x[0]
+    for i in range(1, len(x)):
+        out[i] = a * x[i] + (1 - a) * out[i - 1]
+    return out
+
+
+def _sma_series(c, k, last):
+    """최근 last일 각각의 k일 이동평균 (데이터가 모자라면 None)"""
+    if len(c) < k + last - 1:
+        return None
+    return np.lib.stride_tricks.sliding_window_view(c[-(k + last - 1):], k).mean(axis=1)
+
+
+def technicals(d: pd.DataFrame):
+    h, l, c, v = (d[k].to_numpy(dtype=float) for k in ["High", "Low", "Close", "Volume"])
+    n, price = len(c), float(c[-1])
+    vals, checks, cautions = {}, [], []
+
+    def add(key, label, ok, detail):
+        checks.append({"key": key, "label": label, "ok": bool(ok), "detail": detail})
+
+    # ---- 이동평균선
+    ma = {k: (float(c[-k:].mean()) if n >= k else None) for k in (5, 20, 60, 120)}
+    for k, x in ma.items():
+        vals[f"ma{k}"] = round(x, 4) if x else None
+        vals[f"vs_ma{k}"] = round((price / x - 1) * 100, 1) if x else None
+    s5, s20, s60 = _sma_series(c, 5, 12), _sma_series(c, 20, 12), _sma_series(c, 60, 12)
+    slope20 = (s20[-1] / s20[-6] - 1) * 100 if s20 is not None else 0.0
+    vals["ma20_slope"] = round(float(slope20), 2)
+    if ma[60] and ma[5] > ma[20] > ma[60]:
+        align = "정배열" if (not ma[120] or ma[60] > ma[120]) else "단기 정배열"
+    elif ma[60] and ma[5] < ma[20] < ma[60]:
+        align = "역배열"
+    else:
+        align = "혼조"
+    vals["alignment"] = align
+
+    def cross(a, b, days):          # 최근 days일 안에 a가 b를 위(+1)/아래(-1)로 교차
+        if a is None or b is None:
+            return 0
+        diff = np.sign(a - b)[-(days + 1):]
+        for i in range(len(diff) - 1, 0, -1):
+            if diff[i] != diff[i - 1] and diff[i] != 0:
+                return int(diff[i])
+        return 0
+    x520, x2060 = cross(s5, s20, 5), cross(s20, s60, 10)
+    vals["cross_5_20"], vals["cross_20_60"] = x520, x2060
+
+    add("above20", "주가가 20일선 위", price > ma[20], f"20일선 ${ma[20]:.2f} 대비 {vals['vs_ma20']:+.1f}%")
+    add("ma20up", "20일선이 오르는 중", slope20 > 0.3, f"5일 전보다 {slope20:+.1f}%")
+    add("align", "이동평균선 정배열 (5 > 20 > 60)", align in ("정배열", "단기 정배열"),
+        align + (" · 5/20 골든크로스 발생" if x520 > 0 else " · 5/20 데드크로스 발생" if x520 < 0 else ""))
+
+    # ---- 매집 구간 평균단가: 최근 20일 거래량 가중 평균가 (이 구간에서 산 물량의 평균 매입가 추정)
+    typ = (h + l + c) / 3
+    avwap = float((typ[-20:] * v[-20:]).sum() / max(v[-20:].sum(), 1e-9))
+    vals["avwap20"], vals["vs_avwap20"] = round(avwap, 4), round((price / avwap - 1) * 100, 1)
+    add("avwap", "주가가 매집 구간 평균단가 위", price >= avwap,
+        f"최근 20일 거래량 가중 평균가 ${avwap:.2f} 대비 {vals['vs_avwap20']:+.1f}%")
+
+    # ---- 볼린저 밴드 (20일, 2σ)
+    win = np.lib.stride_tricks.sliding_window_view(c[-min(n, 139):], 20)
+    widths = 4 * win.std(axis=1) / win.mean(axis=1)
+    bb_pct = float((widths <= widths[-1]).mean() * 100)          # 지금 폭이 최근 기간 중 하위 몇 %인지
+    sd = float(c[-20:].std())
+    pb = (price - (ma[20] - 2 * sd)) / (4 * sd) if sd > 0 else 0.5
+    vals.update({"bb_width": round(float(widths[-1]) * 100, 1), "bb_width_pct": round(bb_pct), "bb_b": round(float(pb), 2)})
+    add("squeeze", "볼린저 밴드 수축 (변동성 응축)", bb_pct <= 25,
+        f"밴드 폭 {widths[-1] * 100:.1f}% - 최근 {len(widths)}일 중 하위 {bb_pct:.0f}%")
+
+    # ---- RSI(14, Wilder)
+    diff = np.diff(c[-121:])
+    up, dn = np.maximum(diff, 0), np.maximum(-diff, 0)
+    au, ad = up[:14].mean(), dn[:14].mean()
+    for i in range(14, len(diff)):
+        au, ad = (au * 13 + up[i]) / 14, (ad * 13 + dn[i]) / 14
+    rsi = 100.0 if ad == 0 else 100 - 100 / (1 + au / ad)
+    vals["rsi"] = round(float(rsi), 1)
+    add("rsi", "RSI 45~70 (힘은 있고 과열은 아님)", 45 <= rsi <= 70, f"RSI {rsi:.0f}")
+    if rsi > 75:
+        cautions.append(f"RSI {rsi:.0f} - 단기 과열 구간")
+
+    # ---- MACD (12, 26, 9)
+    seg = c[-200:]
+    macd = _ema(seg, 12) - _ema(seg, 26)
+    sig = _ema(macd, 9)
+    hist = macd - sig
+    vals.update({"macd": round(float(macd[-1]), 4), "macd_signal": round(float(sig[-1]), 4), "macd_hist": round(float(hist[-1]), 4)})
+    rising = hist[-1] > hist[-2] > hist[-3]
+    add("macd", "MACD 상승 전환", macd[-1] > sig[-1] or rising,
+        ("MACD가 시그널선 위" if macd[-1] > sig[-1] else "MACD가 시그널선 아래") + (" · 히스토그램 3일 연속 증가" if rising else ""))
+
+    # ---- 고점까지 거리
+    high20 = float(h[-20:].max())
+    to_high = (high20 / price - 1) * 100
+    hi_all, lo_all = float(h.max()), float(l.min())
+    vals.update({"high20": round(high20, 4), "to_high20": round(to_high, 1),
+                 "period_days": n, "from_period_high": round((price / hi_all - 1) * 100, 1),
+                 "range_pos": round((price - lo_all) / max(hi_all - lo_all, 1e-9) * 100)})
+    add("nearhigh", "20일 고점 3% 이내 (돌파 임박)", to_high <= 3.0, f"20일 고점 ${high20:.2f}까지 {to_high:.1f}%")
+
+    # ---- 매물대 (최근 60일 가격대별 거래량)
+    k = min(n, 60)
+    edges = np.linspace(l[-k:].min(), h[-k:].max(), 25)
+    prof, _ = np.histogram(typ[-k:], bins=edges, weights=v[-k:])
+    centers = (edges[:-1] + edges[1:]) / 2
+    poc = float(centers[prof.argmax()])
+    overhead = float(prof[centers > price].sum() / max(prof.sum(), 1e-9) * 100)
+    vals.update({"poc": round(poc, 4), "overhead": round(overhead)})
+    add("overhead", "위쪽 매물 부담이 적음", overhead <= 35,
+        f"최근 60일 거래량의 {overhead:.0f}%가 현재가보다 위에서 체결 · 최대 매물대 ${poc:.2f}")
+
+    # ---- ATR(14)
+    tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
+    vals["atr_pct"] = round(float(tr[-14:].mean() / price * 100), 1)
+
+    if align == "역배열":
+        cautions.append("이동평균선 역배열 (5 < 20 < 60) - 아직 하락 추세 안에 있음")
+    if vals["vs_ma20"] > 15:
+        cautions.append(f"20일선과 {vals['vs_ma20']:+.0f}% 벌어짐 - 이격이 커서 되돌림이 나오기 쉬움")
+    if x520 < 0:
+        cautions.append("최근 5일 안에 5/20일선 데드크로스 발생")
+
+    return {"vals": vals, "checks": checks, "timing": sum(x["ok"] for x in checks),
+            "timing_max": len(checks), "cautions": cautions}
+
+
+# --------------------------------------------------------------------------
+# 장외 거래 비중 (FINRA Reg SHO 일별 자료)
+#   거래소 밖(다크풀 + 증권사 내부 체결)에서 체결돼 FINRA에 보고된 거래량과 그중 공매도 표시 물량.
+#   하루 거래량에는 이미 포함돼 있고, 여기서는 '그중 몇 %가 장외였나'만 따로 본다.
+#   주의: 소형주의 장외 거래는 개인 주문이 큰 비중이라, 비중이 높다고 기관 매집이라는 뜻은 아니다.
+# --------------------------------------------------------------------------
+FINRA_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{d}.txt"
+
+
+def finra_load(dates, symbols):
+    """dates: 'YYYYMMDD' 목록 -> {날짜: {심볼: (공매도 표시 거래량, 장외 거래량)}}. 실패한 날은 빠진다."""
+    out, want = {}, set(symbols)
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "Mozilla/5.0"})
+    for d in dates:
+        try:
+            r = sess.get(FINRA_URL.format(d=d), timeout=30)
+            if r.status_code != 200:
+                continue
+            lines = r.text.splitlines()
+            head = [h.strip().lower().replace(" ", "") for h in lines[0].split("|")]
+            i_sym, i_short, i_tot = head.index("symbol"), head.index("shortvolume"), head.index("totalvolume")
+            day = {}
+            for ln in lines[1:]:
+                f = ln.split("|")
+                if len(f) <= max(i_sym, i_short, i_tot) or f[i_sym] not in want:
+                    continue
+                day[f[i_sym]] = (float(f[i_short]), float(f[i_tot]))
+            if day:
+                out[d] = day
+        except Exception as e:
+            log(f"  FINRA {d}: 건너뜀 ({e})")
+        time.sleep(0.2)
+    log(f"[장외] FINRA 일별 자료 {len(out)}/{len(dates)}일 확보")
+    return out
+
+
+def offex_metrics(d, i, sym, finra):
+    """d의 i번째 봉 시점 기준, 최근 10일 장외 비중과 그 전 20일 장외 비중. 자료가 부족하면 None"""
+    if not finra or i < 30:
+        return None
+    vol = d["Volume"].to_numpy(dtype=float)
+    keys = [x.strftime("%Y%m%d") for x in d.index[i - 29:i + 1]]
+
+    def window(ks, vs):
+        ft = sh = tv = 0.0
+        n = 0
+        for k, v in zip(ks, vs):
+            rec = finra.get(k, {}).get(sym)
+            if rec and v > 0:
+                sh, ft, tv, n = sh + rec[0], ft + rec[1], tv + v, n + 1
+        return ft, sh, tv, n
+    ft_r, sh_r, tv_r, n_r = window(keys[-10:], vol[i - 9:i + 1])
+    ft_b, _, tv_b, n_b = window(keys[:-10], vol[i - 29:i - 9])
+    if n_r < 7 or n_b < 12 or tv_r <= 0 or tv_b <= 0 or ft_r <= 0:
+        return None
+    recent, base = min(ft_r / tv_r, 1.0), min(ft_b / tv_b, 1.0)
+    return {"recent": round(float(recent) * 100, 1), "base": round(float(base) * 100, 1),
+            "rise": round(float(recent - base) * 100, 1), "short_ratio": round(float(sh_r / ft_r) * 100, 1)}
+
+
+def apply_offex(item, ox):
+    if not ox:
+        return
+    item["offex"] = ox
+    quiet = lin(abs(item["metrics"]["ret10"]) / 100, 0.25, 0.07)
+    bonus = CONFIG["offex_bonus"] * lin(ox["rise"], 2.0, 10.0) * quiet
+    if bonus >= 1:
+        item["score"] += bonus
+        item["flags"].append("offex")
+        item["reasons"].append(f"장외(다크풀 포함) 체결 비중이 {ox['base']:.0f}% → {ox['recent']:.0f}%로 늘었는데 주가는 조용함 "
+                               f"(+{bonus:.0f}점)")
+    elif ox["rise"] <= -8:
+        item["cautions"].append(f"장외 체결 비중이 {ox['base']:.0f}% → {ox['recent']:.0f}%로 줄어듦 - 거래소에서 드러난 거래가 늘어난 것")
+
+
+# --------------------------------------------------------------------------
+# 3단계: SEC 공시
+# --------------------------------------------------------------------------
+OFFERING_FORMS = re.compile(r"^(424B\d|S-1(/A)?|F-1(/A)?|FWP)$")
+SHELF_FORMS = re.compile(r"^(S-3(/A|ASR)?|F-3(/A|ASR)?)$")
+
+
+class Sec:
+    def __init__(self):
+        self.s = requests.Session()
+        self.s.headers.update({"User-Agent": SEC_UA, "Accept-Encoding": "gzip, deflate"})
+        self.cik = {}
+        self.ok = True
+        try:
+            r = self._get("https://www.sec.gov/files/company_tickers.json")
+            self.cik = {v["ticker"].upper(): int(v["cik_str"]) for v in r.json().values()}
+        except Exception as e:
+            log(f"[3단계] SEC 종목 목록을 못 받음({e}) - 공시 확인 건너뜀")
+            self.ok = False
+
+    def _get(self, url):
+        time.sleep(0.15)                     # SEC 요청 제한(초당 10회) 준수
+        r = self.s.get(url, timeout=20)
+        r.raise_for_status()
+        return r
+
+    def check(self, ticker, today):
+        """반환: dict(offering, shelf, insider_buy, insider_usd, filings_url) 또는 None"""
+        cik = self.cik.get(ticker.upper()) or self.cik.get(ticker.upper().replace(".", "-"))
+        if not self.ok or not cik:
+            return None
+        try:
+            rec = self._get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json").json()["filings"]["recent"]
+        except Exception:
+            return None
+        out = {"offering": None, "shelf": None, "insider_buy": 0, "insider_usd": 0,
+               "filings_url": f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&type=&dateb=&owner=include&count=40"}
+        form4_seen = 0
+        for form, date, acc, doc in zip(rec["form"], rec["filingDate"], rec["accessionNumber"], rec["primaryDocument"]):
+            age = (today - datetime.strptime(date, "%Y-%m-%d").date()).days
+            if age > 180:
+                break
+            if OFFERING_FORMS.match(form) and age <= 45 and not out["offering"]:
+                out["offering"] = {"form": form, "date": date}
+            elif SHELF_FORMS.match(form) and not out["shelf"]:
+                out["shelf"] = {"form": form, "date": date}
+            elif form == "4" and age <= 45 and form4_seen < 6:
+                form4_seen += 1
+                usd = self._form4_purchase(cik, acc, doc)
+                if usd > 0:
+                    out["insider_buy"] += 1
+                    out["insider_usd"] += usd
+        out["insider_usd"] = round(out["insider_usd"])
+        return out
+
+    def _form4_purchase(self, cik, acc, doc):
+        """Form 4 원본 XML에서 장내매수(코드 P) 금액 합계를 구한다."""
+        try:
+            xml_name = doc.split("/")[-1]                # 'xslF345X05/abc.xml' -> 'abc.xml'
+            if not xml_name.endswith(".xml"):
+                return 0
+            url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{xml_name}"
+            x = self._get(url).text
+        except Exception:
+            return 0
+        total = 0.0
+        for blk in re.findall(r"<nonDerivativeTransaction>.*?</nonDerivativeTransaction>", x, flags=re.S):
+            if not re.search(r"<transactionCode>\s*P\s*</transactionCode>", blk):
+                continue
+            sh = re.search(r"<transactionShares>\s*<value>([\d.]+)", blk)
+            px = re.search(r"<transactionPricePerShare>\s*<value>([\d.]+)", blk)
+            if sh and px:
+                total += float(sh.group(1)) * float(px.group(1))
+        return total
+
+
+def apply_sec(item, info):
+    if not info:
+        return
+    item["sec"] = info
+    if info["offering"]:
+        item["score"] -= CONFIG["offering_penalty"]
+        item["flags"].append("offering")
+        item["cautions"].insert(0, f"최근 증자 관련 공시({info['offering']['form']}, {info['offering']['date']}) - "
+                                   f"거래량 증가가 증자 물량 때문일 수 있음 (−{CONFIG['offering_penalty']}점)")
+    elif info["shelf"]:
+        item["score"] -= CONFIG["shelf_penalty"]
+        item["flags"].append("shelf")
+        item["cautions"].insert(0, f"선반등록({info['shelf']['form']}, {info['shelf']['date']}) 있음 - "
+                                   f"언제든 증자할 수 있는 상태 (−{CONFIG['shelf_penalty']}점)")
+    if info["insider_buy"]:
+        item["score"] += CONFIG["insider_bonus"]
+        item["flags"].append("insider")
+        item["reasons"].insert(0, f"최근 45일 내 내부자 장내매수 {info['insider_buy']}건, 약 ${info['insider_usd']:,} "
+                                  f"(+{CONFIG['insider_bonus']}점)")
+
+
+# --------------------------------------------------------------------------
+# 4단계: 저장 + 성과 기록
+# --------------------------------------------------------------------------
+def build_item(row, d, sc):
+    c = d["Close"].to_numpy(dtype=float)
+    v = d["Volume"].to_numpy(dtype=float)
+    flt = row.get("float_shares_outstanding")
+    turnover = round(float(v[-10:].sum() / flt), 2) if flt else None   # 10일간 유통주식 회전 횟수
+    tech = technicals(d)
+    cautions = sc["cautions"] + tech.pop("cautions")
+    return {
+        "ticker": row["name"], "name": row.get("description") or "",
+        "exchange": row.get("exchange"), "sector": row.get("sector"),
+        "price": round(float(c[-1]), 4), "market_cap": row.get("market_cap_basic"),
+        "float": flt, "turnover10": turnover,
+        "score": sc["score"], "parts": sc["parts"], "metrics": sc["metrics"],
+        "reasons": sc["reasons"], "cautions": cautions, "flags": sc["flags"], "tech": tech,
+        "raw_score": round(sc["score"], 1), "streak": 1,
+        # 앱의 상세 차트용: 최근 240거래일 봉 데이터 (120일선 계산을 위해 넉넉히)
+        "bars": {
+            "t": [x.strftime("%Y-%m-%d") for x in d.index[-240:]],
+            "o": [round(float(x), 4) for x in d["Open"].to_numpy()[-240:]],
+            "h": [round(float(x), 4) for x in d["High"].to_numpy()[-240:]],
+            "l": [round(float(x), 4) for x in d["Low"].to_numpy()[-240:]],
+            "c": [round(float(x), 4) for x in c[-240:]],
+            "v": [int(x) for x in v[-240:]],
+        },
+    }
+
+
+def update_history(results, bars, scan_date):
+    path = DATA_DIR / "history.json"
+    hist = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    hist = [e for e in hist if not e.get("demo")]
+    today = datetime.strptime(scan_date, "%Y-%m-%d").date()
+
+    # 새로 기록: 최근 15일 안에 이미 기록된 종목은 다시 넣지 않음(첫 신호일 유지)
+    recent = {e["ticker"] for e in hist
+              if (today - datetime.strptime(e["date"], "%Y-%m-%d").date()).days <= 15}
+    added = 0
+    for it in results:
+        if added >= CONFIG["history_top"] or it["score"] < CONFIG["history_min_score"]:
+            break
+        if it["ticker"] in recent or "offering" in it["flags"]:
+            continue
+        hist.append({"date": scan_date, "ticker": it["ticker"], "name": it["name"],
+                     "score": it["score"], "entry": it["price"],
+                     "last": it["price"], "ret": 0.0, "max_ret": 0.0, "min_ret": 0.0, "days": 0})
+        added += 1
+
+    # 수익률 갱신
+    for e in hist:
+        d0 = datetime.strptime(e["date"], "%Y-%m-%d").date()
+        if (today - d0).days > CONFIG["history_track_days"] or e["ticker"] not in bars:
+            continue
+        d = bars[e["ticker"]]
+        after = d[d.index.date > d0]
+        if after.empty:
+            continue
+        e["last"] = round(float(after["Close"].iloc[-1]), 4)
+        e["ret"] = round((e["last"] / e["entry"] - 1) * 100, 1)
+        e["max_ret"] = round((float(after["High"].max()) / e["entry"] - 1) * 100, 1)
+        e["min_ret"] = round((float(after["Low"].min()) / e["entry"] - 1) * 100, 1)
+        e["days"] = int(len(after))
+
+    hist = hist[-1500:]
+    path.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+    log(f"[4단계] 성과 기록 {added}개 추가 (총 {len(hist)}개)")
+
+
+def history_tickers(today):
+    path = DATA_DIR / "history.json"
+    if not path.exists():
+        return []
+    out = set()
+    for e in json.loads(path.read_text(encoding="utf-8")):
+        if e.get("demo"):
+            continue
+        if (today - datetime.strptime(e["date"], "%Y-%m-%d").date()).days <= CONFIG["history_track_days"]:
+            out.add(e["ticker"])
+    return sorted(out)
+
+
+def read_json(name):
+    p = DATA_DIR / name
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except Exception:
+        return None
+
+
+def save_latest(results, scan_date, stats, demo=False):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "scan_date": scan_date, "demo": demo, "stats": stats,
+        "weights": CONFIG["weights"], "results": results,
+    }
+    (DATA_DIR / "latest.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def run():
+    load_tuned_weights()
+    rows = stage1_prefilter(stage1_universe())
+    if not rows:
+        raise RuntimeError("후보가 0개입니다 (스크리너 응답 확인 필요)")
+    by_ticker = {r["name"]: r for r in rows}
+    today = datetime.now(timezone.utc).date()
+    extra = [t for t in history_tickers(today) if t not in by_ticker]
+    bars = fetch_bars(list(by_ticker) + extra)
+    if len([t for t in by_ticker if t in bars]) < max(5, len(by_ticker) // 10):
+        raise RuntimeError("일봉 데이터를 거의 받지 못했습니다 (Yahoo 일시 차단 가능) - 이전 결과를 유지합니다")
+
+    scan_date = max(bars[t].index[-1] for t in bars).strftime("%Y-%m-%d")
+    items = []
+    for t, row in by_ticker.items():
+        if t not in bars:
+            continue
+        d = bars[t]
+        if d.index[-1].strftime("%Y-%m-%d") != scan_date:   # 거래정지 등으로 최신 봉이 없는 종목 제외
+            continue
+        try:
+            items.append(build_item(row, d, accumulation_score(d)))
+        except Exception as e:
+            log(f"  {t}: 점수 계산 실패 ({e})")
+    # 소형주 지수(IWM) 대비 강도: 시장이 빠질 때 버티는 종목인지
+    try:
+        iwm = fetch_bars(["IWM"]).get("IWM")
+        iwm20 = (float(iwm["Close"].iloc[-1]) / float(iwm["Close"].iloc[-21]) - 1) * 100 if iwm is not None else None
+    except Exception:
+        iwm20 = None
+    # 장외 거래 비중 (FINRA)
+    last_days = sorted({x.strftime("%Y%m%d") for t in by_ticker if t in bars for x in bars[t].index[-CONFIG["offex_days"]:]})
+    finra = finra_load(last_days[-CONFIG["offex_days"]:], [it["ticker"] for it in items])
+    for it in items:
+        if iwm20 is not None:
+            rel = round(it["metrics"]["ret20"] - iwm20, 1)
+            it["metrics"]["rel20"] = rel
+            if rel >= 8:
+                it["reasons"].append(f"최근 20일 소형주 지수(IWM)보다 {rel:+.0f}%p 강함")
+            elif rel <= -10:
+                it["cautions"].append(f"최근 20일 소형주 지수(IWM)보다 {rel:+.0f}%p 약함 - 시장보다 못 버티는 중")
+        d = bars[it["ticker"]]
+        apply_offex(it, offex_metrics(d, len(d) - 1, it["ticker"], finra))
+    items.sort(key=lambda x: x["score"], reverse=True)
+    log(f"[2단계] 점수 계산 {len(items)}개")
+
+    sec = Sec()
+    scan_day = datetime.strptime(scan_date, "%Y-%m-%d").date()
+    for it in items[: CONFIG["sec_check_top"]]:
+        apply_sec(it, sec.check(it["ticker"], scan_day))
+    for it in items:
+        it["score"] = int(round(float(np.clip(it["score"], 0, 100))))
+    items.sort(key=lambda x: x["score"], reverse=True)
+    results = [it for it in items if it["score"] >= CONFIG["min_score"]][: CONFIG["max_results"]]
+
+    # 연속 포착 일수: 어제도 목록에 있었으면 +1 (며칠째 같은 신호가 유지되는지)
+    prev = read_json("latest.json") or {}
+    if not prev.get("demo"):
+        prev_streak = {x["ticker"]: x.get("streak", 1) for x in prev.get("results", [])}
+        same_day = prev.get("scan_date") == scan_date
+        for it in results:
+            if it["ticker"] in prev_streak:
+                it["streak"] = prev_streak[it["ticker"]] + (0 if same_day else 1)
+    for f in ("live.json", "backtest.json"):          # 샘플 파일이 남아 있으면 제거
+        if (read_json(f) or {}).get("demo"):
+            (DATA_DIR / f).unlink()
+
+    save_latest(results, scan_date, {"universe": len(rows), "scored": len(items), "shown": len(results)})
+    update_history(results, bars, scan_date)
+    log(f"완료: {scan_date} 기준 {len(results)}개 저장")
+    for it in results[:10]:
+        log(f"  {it['ticker']:<6} {it['score']:>3}점  {'; '.join(it['reasons'][:1])}")
+
+
+# --------------------------------------------------------------------------
+# 장중 실시간 스캔 (가벼움: 스크리너 요청 1번)
+# --------------------------------------------------------------------------
+ET = ZoneInfo("America/New_York")
+# 미국 정규장에서 시간이 지남에 따라 하루 거래량의 몇 %가 체결되는지 (장 초반·막판에 몰리는 U자형, 근사치)
+VOLUME_CURVE = [(0, 0.0), (15, 0.07), (30, 0.12), (60, 0.20), (120, 0.33), (180, 0.43),
+                (240, 0.52), (300, 0.62), (360, 0.78), (390, 1.0)]
+
+
+def session_fraction(minutes):
+    xs, ys = zip(*VOLUME_CURVE)
+    return float(np.interp(minutes, xs, ys))
+
+
+def live_snapshot(rows, minutes, now_et, demo=False):
+    """스크리너 행들 + 장 시작 후 경과 분 -> live.json 내용"""
+    frac = max(session_fraction(minutes), 0.01)
+    latest = read_json("latest.json") or {}
+    accum = {x["ticker"]: x["score"] for x in latest.get("results", [])}
+    lo, hi = CONFIG["live_hot_change"]
+    quotes, hot, volsum = {}, [], 0
+    for r in rows:
+        t, price, vol = r.get("name"), r.get("close"), r.get("volume") or 0
+        avg, chg = r.get("average_volume_10d_calc") or 0, r.get("change")
+        if not t or not price or not avg or chg is None:
+            continue
+        volsum += int(vol)
+        pace = vol / (avg * frac)          # 시간대 보정 거래량 배수: 이 속도면 평소 하루의 몇 배
+        q = {"price": round(price, 4), "chg": round(chg, 2), "vol": int(vol), "pace": round(pace, 1)}
+        if t in accum:
+            q["ignite"] = bool(pace >= CONFIG["live_ignite_rvol"])
+            quotes[t] = q
+        if (pace >= CONFIG["live_hot_rvol"] and lo <= chg <= hi
+                and vol * price >= CONFIG["live_min_dollar"]):
+            hot.append({"ticker": t, "name": r.get("description") or "", "exchange": r.get("exchange"),
+                        "market_cap": r.get("market_cap_basic"), "float": r.get("float_shares_outstanding"),
+                        "accum_score": accum.get(t), **q})
+    # 매집 후보에 이미 올라 있는 종목을 맨 위로, 그다음 거래량 배수 순
+    hot.sort(key=lambda x: (x["accum_score"] is None, -x["pace"]))
+    return {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "et_time": now_et.strftime("%H:%M"), "minutes": minutes, "session_pct": round(frac * 100),
+            "early": minutes < 30, "demo": demo, "volsum": volsum, "quotes": quotes, "hot": hot[:50]}
+
+
+def run_live(force=False):
+    now = datetime.now(ET)
+    minutes = (now.hour * 60 + now.minute) - (9 * 60 + 30)
+    if not force and (now.weekday() >= 5 or minutes < 10 or minutes > 400):
+        log(f"미국 정규장 시간이 아님 (뉴욕 {now:%a %H:%M}) - 건너뜀")
+        return
+    minutes = int(np.clip(minutes, 1, 390))
+    rows = stage1_universe()
+    snap = live_snapshot(rows, minutes, now)
+    prev = read_json("live.json") or {}
+    if not force and not prev.get("demo") and prev.get("volsum") == snap["volsum"]:
+        log("직전 갱신과 거래량이 똑같음 (휴장일이거나 데이터가 멈춤) - 저장하지 않음")
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    (DATA_DIR / "live.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+    ign = [t for t, q in snap["quotes"].items() if q.get("ignite")]
+    log(f"실시간: 뉴욕 {snap['et_time']} · 지금 터지는 종목 {len(snap['hot'])}개 · 매집 후보 중 점화 {len(ign)}개 {ign[:8]}")
+
+
+# --------------------------------------------------------------------------
+# 과거 검증: 같은 점수 공식을 과거 날짜에 적용하고, 그 뒤 실제 주가를 집계
+# --------------------------------------------------------------------------
+BUCKETS = [("70점 이상", 70, 101), ("50~69점", 50, 70), ("30~49점", 30, 50), ("30점 미만", 0, 30)]
+
+
+def backtest_stats(bars, step=2, finra=None):
+    """과거 매일에 점수 공식을 적용 -> (1) 가중치 자동 조정 (2) 점수대별 실제 결과 집계"""
+    H = CONFIG["backtest_horizon"]
+    lo, hi = CONFIG["perf_1m_range"]
+    keys = list(CONFIG["weights"])
+    rec = []        # 지표 6개, 감점 배수, 10일 뒤 수익률, 10일 내 최고, 최저, 후보 여부, 기술적 위치, 날짜
+    for t, d in bars.items():
+        c, h, l = (d[k].to_numpy(dtype=float) for k in ["Close", "High", "Low"])
+        for i in range(130, len(d) - H, step):
+            try:
+                sc = accumulation_score(d.iloc[i - 79:i + 1])
+                timing = technicals(d.iloc[max(0, i - 249):i + 1])["timing"]
+            except Exception:
+                continue
+            m, e = sc["metrics"], c[i]
+            is_cand = m["vol_ratio"] >= CONFIG["min_volume_ramp"] and lo <= m["ret20"] <= hi
+            rec.append([sc["parts"][k] for k in keys]
+                       + [0.6 if "already_moved" in sc["flags"] else 1.0,
+                          c[i + H] / e - 1, h[i + 1:i + H + 1].max() / e - 1, l[i + 1:i + H + 1].min() / e - 1,
+                          is_cand, timing, d.index[i].toordinal(),
+                          (offex_metrics(d, i, t, finra) or {}).get("rise", np.nan)])
+    if not rec:
+        return None
+    a = np.array(rec, dtype=float)
+    P, PEN, RET, MAX, MIN, CAND, TIM, DAY = a[:, :6], a[:, 6], a[:, 7], a[:, 8], a[:, 9], a[:, 10], a[:, 11], a[:, 12]
+    OFX = a[:, 13]
+
+    def summarize(mask):
+        if mask.sum() == 0:
+            return None
+        return {"n": int(mask.sum()), "avg": round(float(RET[mask].mean() * 100), 1),
+                "median": round(float(np.median(RET[mask]) * 100), 1),
+                "win": round(float((RET[mask] > 0).mean() * 100)),
+                "spike20": round(float((MAX[mask] >= 0.20).mean() * 100), 1),
+                "drop15": round(float((MIN[mask] <= -0.15).mean() * 100), 1)}
+
+    # ---- 가중치 자동 조정
+    # 앞쪽 65% 기간에서 가장 잘 맞는 가중치를 찾고, 그 가중치가 '보지 않은' 뒤쪽 35% 기간에서도
+    # 기본값보다 나을 때만 채택한다 (과거에만 우연히 맞는 숫자를 고르는 것을 막기 위함).
+    cand = CAND == 1
+    cut = np.quantile(DAY[cand], 0.65) if cand.sum() else 0
+    train, test = cand & (DAY <= cut), cand & (DAY > cut)
+    w_default = np.array([CONFIG["weights"][k] for k in keys], dtype=float)
+
+    def top_quality(w, mask):
+        """이 가중치로 점수를 매겼을 때 상위 10% 신호의 품질: 급등 비율 + 평균 수익률 − 급락 비율"""
+        sc_ = (P[mask] @ w) * PEN[mask]
+        top = sc_ >= np.quantile(sc_, 0.90)
+        if top.sum() < 20:
+            return None, 0
+        q = (MAX[mask][top] >= 0.20).mean() + 0.5 * RET[mask][top].mean() - 0.5 * (MIN[mask][top] <= -0.15).mean()
+        return float(q), int(top.sum())
+
+    tune = {"adopted": False, "weights": dict(zip(keys, map(int, w_default))), "default": dict(zip(keys, map(int, w_default)))}
+    q_def_train, _ = top_quality(w_default, train) if train.sum() > 200 else (None, 0)
+    q_def_test, n_test = top_quality(w_default, test) if test.sum() > 200 else (None, 0)
+    if q_def_train is None or q_def_test is None:
+        tune["reason"] = "신호 수가 부족해 조정하지 않고 기본 가중치를 유지합니다."
+    else:
+        rng = np.random.default_rng(0)
+        best_w, best_q = w_default, q_def_train
+        for _ in range(3000):
+            w = np.clip(rng.dirichlet(np.ones(6) * 2) * 100, 5, 40)
+            w = np.round(w / w.sum() * 100)
+            q, _n = top_quality(w, train)
+            if q is not None and q > best_q:
+                best_w, best_q = w, q
+        q_new_test, _ = top_quality(best_w, test)
+        better = q_new_test is not None and q_new_test > q_def_test + 0.01
+        tune.update({"adopted": bool(better), "tested": dict(zip(keys, map(int, best_w))),
+                     "train": {"default": round(q_def_train * 100, 1), "tuned": round(best_q * 100, 1)},
+                     "test": {"default": round(q_def_test * 100, 1), "tuned": round((q_new_test or 0) * 100, 1), "n": n_test}})
+        if better:
+            best_w[np.argmax(best_w)] += 100 - best_w.sum()        # 반올림 오차 보정: 합 100
+            tune["weights"] = dict(zip(keys, map(int, best_w)))
+            tune["reason"] = "새 가중치가 검증 기간(조정에 쓰지 않은 최근 구간)에서도 기본값보다 좋아서 채택했습니다."
+        else:
+            tune["reason"] = "더 나아 보이는 가중치를 찾았지만 검증 기간에서는 기본값보다 낫지 않아, 기본 가중치를 유지합니다."
+
+    w_final = np.array([tune["weights"][k] for k in keys], dtype=float)
+    SCORE = (P @ w_final) * PEN
+    rows = [{"label": lab, **s} for lab, lo_s, hi_s in BUCKETS
+            if (s := summarize(cand & (SCORE >= lo_s) & (SCORE < hi_s)))]
+    strong = cand & (SCORE >= 50)
+    split = [{"label": lab, **s_} for lab, m_ in (("50점 이상 · 기술적 위치 6개 이상", strong & (TIM >= 6)),
+                                                 ("50점 이상 · 기술적 위치 5개 이하", strong & (TIM < 6)))
+             if (s_ := summarize(m_))]
+    has = cand & (SCORE >= 30) & ~np.isnan(OFX)
+    ofx_split = [{"label": lab, **s_} for lab, m_ in (("30점 이상 · 장외 비중 3%p 이상 증가", has & (OFX >= 3)),
+                                                     ("30점 이상 · 장외 비중 그대로거나 감소", has & (OFX < 3)))
+                 if (s_ := summarize(m_))]
+    return {"horizon": H, "tickers": len(bars), "baseline": summarize(np.ones(len(a), dtype=bool)),
+            "buckets": rows, "timing_split": split, "offex_split": ofx_split, "tune": tune}
+
+
+def load_tuned_weights():
+    """과거 검증에서 채택된 가중치가 있으면 그것을 사용"""
+    t = read_json("tuned.json")
+    if t and t.get("adopted") and set(t.get("weights", {})) == set(CONFIG["weights"]):
+        CONFIG["weights"] = {k: t["weights"][k] for k in CONFIG["weights"]}
+        log(f"자동 조정된 가중치 사용: {CONFIG['weights']}")
+
+
+def run_backtest():
+    rows = [r for r in stage1_universe()
+            if r.get("name") and "/" not in r["name"]
+            and (r.get("average_volume_10d_calc") or 0) * (r.get("close") or 0) >= CONFIG["min_dollar_volume"]]
+    random.Random(datetime.now(timezone.utc).strftime("%G-%V")).shuffle(rows)   # 주마다 다른 표본
+    tickers = [r["name"] for r in rows[: CONFIG["backtest_sample"]]]
+    bars = fetch_bars(tickers, period="2y")
+    # 장외 비중은 최근 100거래일만 받아서(파일이 커서) 그 구간의 신호에 대해서만 따로 비교
+    days = sorted({x.strftime("%Y%m%d") for d in bars.values() for x in d.index[-100:]})[-100:]
+    st = backtest_stats(bars, finra=finra_load(days, list(bars)))
+    if not st or st["tickers"] < 30:
+        raise RuntimeError("검증에 쓸 일봉이 부족합니다")
+    first = min(d.index[130] for d in bars.values() if len(d) > 130).strftime("%Y-%m-%d")
+    last = max(d.index[-1] for d in bars.values()).strftime("%Y-%m-%d")
+    st.update({"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "from": first, "to": last, "demo": False})
+    (DATA_DIR / "backtest.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    (DATA_DIR / "tuned.json").write_text(json.dumps(st["tune"], ensure_ascii=False), encoding="utf-8")
+    log(f"가중치 자동 조정: {st['tune']['reason']} -> {st['tune']['weights']}")
+    log(f"과거 검증 완료: {st['tickers']}종목, {first}~{last}")
+    log(f"  전체(비교 기준): {st['baseline']}")
+    for b in st["buckets"]:
+        log(f"  {b['label']}: {b}")
+
+
+# --------------------------------------------------------------------------
+# 데모/테스트용 가짜 데이터
+# --------------------------------------------------------------------------
+def synth(kind, seed, n=250):
+    """kind: 'accum'(매집형) | 'noise'(무작위) | 'distrib'(분산형) | 'pumped'(이미 급등)"""
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range(end=pd.Timestamp("2026-12-02"), periods=n)
+    price, rows = 4.0 + rng.random() * 6, []
+    for i in range(n):
+        late = i >= n - 15
+        vol = 300_000 * np.exp(rng.normal(0, 0.35))
+        drift, pos = 0.0, rng.random()          # pos: 종가의 일중 위치(0=저가, 1=고가)
+        width = 0.035 * np.exp(rng.normal(0, 0.3))
+        if late and kind == "accum":
+            vol *= 2.6; width *= 1.05; pos = 0.55 + rng.random() * 0.45; drift = 0.002
+        elif late and kind == "distrib":
+            vol *= 2.6; pos = rng.random() * 0.4; drift = -0.004
+        elif late and kind == "pumped":
+            vol *= 4; width *= 2; pos = 0.7 + rng.random() * 0.3; drift = 0.04
+        op = price
+        cl = op * (1 + drift + rng.normal(0, 0.012) + (pos - 0.5) * 0.02)
+        lo = min(op, cl) - width * op * (pos if pos > 0 else 0.1) * 0.6
+        hi = max(op, cl) + width * op * (1 - pos) * 0.6
+        rows.append((op, hi, lo, cl, vol)); price = cl
+    return pd.DataFrame(rows, index=idx, columns=["Open", "High", "Low", "Close", "Volume"])
+
+
+def run_demo():
+    kinds = ["accum"] * 6 + ["noise"] * 5 + ["distrib"] * 3 + ["pumped"] * 2
+    items = []
+    for i, k in enumerate(kinds):
+        d = synth(k, 100 + i)
+        row = {"name": f"DEMO{i + 1}", "description": f"샘플 종목 {i + 1} ({k})", "exchange": "NASDAQ",
+               "sector": "Sample", "market_cap_basic": 4e7 * (i + 1), "float_shares_outstanding": 8e6 * (i + 1)}
+        it = build_item(row, d, accumulation_score(d))
+        if i == 1:
+            apply_sec(it, {"offering": {"form": "424B5", "date": "2026-11-20"}, "shelf": None,
+                           "insider_buy": 0, "insider_usd": 0, "filings_url": "https://www.sec.gov/"})
+        if i == 0:
+            apply_sec(it, {"offering": None, "shelf": None, "insider_buy": 2, "insider_usd": 184000,
+                           "filings_url": "https://www.sec.gov/"})
+        it["score"] = int(round(float(np.clip(it["score"], 0, 100))))
+        it["_kind"] = k
+        items.append(it)
+    items.sort(key=lambda x: x["score"], reverse=True)
+    for it in items:
+        log(f"  {it['ticker']:<7}{it['_kind']:<8}{it['score']:>4}점  {it['parts']}")
+    for it in items:
+        it.pop("_kind")
+    save_latest([it for it in items if it["score"] >= CONFIG["min_score"]], "2026-12-02",
+                {"universe": 0, "scored": len(items), "shown": 0}, demo=True)
+    demo_hist = [{"date": "2026-11-18", "ticker": "DEMO1", "name": "샘플 종목 1", "score": 82, "entry": 5.1,
+                  "last": 6.4, "ret": 25.5, "max_ret": 41.0, "min_ret": -4.2, "days": 10, "demo": True},
+                 {"date": "2026-11-20", "ticker": "DEMO4", "name": "샘플 종목 4", "score": 71, "entry": 8.0,
+                  "last": 7.5, "ret": -6.3, "max_ret": 5.0, "min_ret": -11.0, "days": 8, "demo": True}]
+    (DATA_DIR / "history.json").write_text(json.dumps(demo_hist, ensure_ascii=False), encoding="utf-8")
+
+    # 실시간 샘플: 장 시작 2시간 뒤라고 가정
+    rng = np.random.default_rng(7)
+    live_rows = []
+    for j, it in enumerate(items):
+        avg = float(np.mean(it["bars"]["v"][-10:]))
+        mult = [3.4, 0.9, 2.3, 1.1, 5.2, 0.7][j % 6]
+        live_rows.append({"name": it["ticker"], "description": it["name"], "exchange": "NASDAQ",
+                          "close": it["price"] * (1 + rng.normal(0.01, 0.015)), "change": float(rng.normal(1.2, 1.8)),
+                          "volume": avg * 0.33 * mult, "average_volume_10d_calc": avg,
+                          "market_cap_basic": it["market_cap"], "float_shares_outstanding": it["float"]})
+    snap = live_snapshot(live_rows, 120, datetime.now(ET).replace(hour=11, minute=30), demo=True)
+    (DATA_DIR / "live.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+
+    # 과거 검증 샘플: 가짜 종목으로 계산 경로만 확인
+    bt_bars = {f"S{i}": synth(k, 500 + i, n=260) for i, k in enumerate(kinds * 3)}
+    st = backtest_stats(bt_bars)
+    st.update({"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "from": "2026-06-01", "to": "2026-12-02", "demo": True})
+    (DATA_DIR / "backtest.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    log("  실시간 샘플:", len(snap["hot"]), "개 /", "검증 샘플:", [(b["label"], b["n"], b["spike20"]) for b in st["buckets"]])
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest"], default="daily")
+    ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
+    a = ap.parse_args()
+    try:
+        if a.demo:
+            run_demo()
+        elif a.mode == "live":
+            run_live(a.force)
+        elif a.mode == "backtest":
+            run_backtest()
+        else:
+            run()
+    except Exception as e:
+        log(f"실패: {e}")
+        sys.exit(1)     # 실패하면 기존 결과 파일을 건드리지 않고 종료

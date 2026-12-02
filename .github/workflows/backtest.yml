@@ -1,0 +1,37 @@
+name: 과거 검증 (주 1회)
+
+on:
+  schedule:
+    - cron: "30 3 * * 6"    # 토요일 12:30 (한국 시간)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+# 세 작업(정밀/실시간/검증)이 동시에 저장하다 충돌하지 않도록 한 줄로 세움
+concurrency:
+  group: scan-data
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 과거 검증
+        run: python scanner/scan.py --mode backtest
+      - name: 결과 저장
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          git add docs/data
+          git diff --cached --quiet && exit 0
+          git commit -m "backtest $(date -u +%Y-%m-%dT%H:%M)"
+          git pull --rebase
+          git push
