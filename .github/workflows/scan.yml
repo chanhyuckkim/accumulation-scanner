@@ -11,9 +11,8 @@ on:
 permissions:
   contents: write
 
-# 세 작업(정밀/실시간/검증)이 동시에 저장하다 충돌하지 않도록 한 줄로 세움
 concurrency:
-  group: scan-data
+  group: scan
   cancel-in-progress: false
 
 jobs:
@@ -40,5 +39,9 @@ jobs:
           git add docs/data
           git diff --cached --quiet && exit 0
           git commit -m "scan $(date -u +%Y-%m-%dT%H:%M)"
-          git pull --rebase
-          git push
+          # 다른 작업이 먼저 저장했으면 받아서 다시 시도
+          for i in 1 2 3 4 5 6; do
+            git pull --rebase && git push && exit 0
+            sleep $((RANDOM % 8 + 3))
+          done
+          exit 1

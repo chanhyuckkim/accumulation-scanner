@@ -1604,6 +1604,7 @@ def run_longterm(debug):
             if key in use and v[key] is not None:
                 factors.append({"key": key, "label": label, "group": grp, "value": round(v[key], 2), "text": fmt.format(v[key]),
                                 "pct": round(float(pct[key][i])), "sector_median": fmt.format(float(med[key][i]))})
+        oneoff = (v.get("eps_g") or 0) > 200 or (v.get("pe") is not None and v["pe"] < 5) or (v.get("npm") or 0) > 50
         strong = sorted([f for f in factors if f["pct"] >= 75], key=lambda f: -f["pct"])
         weak = sorted([f for f in factors if f["pct"] <= 25], key=lambda f: f["pct"])
         items.append({
@@ -1612,7 +1613,9 @@ def run_longterm(debug):
             "market_cap": r.get("market_cap_basic"), "score": round(total),
             "groups": {g: round(x) for g, x in g_score.items()}, "factors": factors,
             "reasons": [f"{f['label']} {f['text']} · 같은 업종 상위 {max(1, 100 - f['pct'])}% (업종 중간 {f['sector_median']})" for f in strong[:5]],
-            "cautions": [f"{f['label']} {f['text']} · 같은 업종 하위 {max(1, f['pct'])}% (업종 중간 {f['sector_median']})" for f in weak[:4]],
+            "cautions": (["이익이 최근 1년에 비정상적으로 크게 잡혔을 수 있음 (EPS 급증, 매우 낮은 PER, 또는 매우 높은 순이익률) - "
+                          "자산 매각·세금 효과 같은 일회성 이익인지 재무제표에서 확인 필요"] if oneoff else [])
+                         + [f"{f['label']} {f['text']} · 같은 업종 하위 {max(1, f['pct'])}% (업종 중간 {f['sector_median']})" for f in weak[:4]],
             "perf": {k: r.get(f) for k, f in (("1m", "Perf.1M"), ("3m", "Perf.3M"), ("1y", "Perf.Y"), ("5y", "Perf.5Y"))},
             "dividend_yield": r.get("dividends_yield_current", r.get("dividend_yield_recent")),
         })
@@ -1844,7 +1847,14 @@ if __name__ == "__main__":
         elif a.mode == "backtest":
             run_backtest()
         elif a.mode == "research":
-            run_research()
+            try:
+                run_research()
+                (DATA_DIR / "research_debug.json").write_text(json.dumps({"ok": True, "at": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
+            except Exception:
+                import traceback
+                (DATA_DIR / "research_debug.json").write_text(json.dumps({"ok": False, "at": datetime.now(timezone.utc).isoformat(),
+                                                                         "error": traceback.format_exc()[-2500:]}, ensure_ascii=False), encoding="utf-8")
+                log(traceback.format_exc())
         elif a.mode == "market":
             run_market()
         else:
