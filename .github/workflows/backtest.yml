@@ -2,7 +2,7 @@ name: 과거 검증 (주 1회)
 
 on:
   schedule:
-    - cron: "32 3 * * 6"    # 토요일 12:30 (한국 시간)
+    - cron: "33 3 * * 6"    # 토요일 12:30 (한국 시간)
   workflow_dispatch: {}
   push:                    # run/backtest.txt 파일이 바뀌면 바로 실행 (버튼 대신 쓰는 수동 실행 장치)
     paths: ["run/backtest.txt"]
