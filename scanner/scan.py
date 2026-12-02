@@ -935,21 +935,25 @@ def live_snapshot(rows, minutes, now_et, demo=False):
             "early": minutes < 30, "demo": demo, "volsum": volsum, "quotes": quotes, "hot": hot[:50]}
 
 
-def live_details(snap, minutes, now_et):
+def live_details(snap, minutes, now_et, dbg=None):
     """실시간 목록 상위 종목을 급등 탭과 같은 방식으로 분석한다.
     오늘 봉은 아직 끝나지 않았으므로, 거래량을 '이 속도로 장 끝까지 가면'으로 늘려서 계산한다(추정)."""
     model = read_json("model.json")
     latest = {x["ticker"] for x in (read_json("latest.json") or {}).get("results", [])}
     targets = [h for h in snap["hot"] if h["ticker"] not in latest][: CONFIG["live_detail_max"]]
+    dbg = dbg if dbg is not None else {}
+    dbg.update({"model": bool(model), "targets": len(targets), "skips": []})
     if not model or not targets:
         return {}
     frac = max(session_fraction(minutes), 0.05)
     bars = fetch_bars([h["ticker"] for h in targets], keep_today=True)
+    dbg["bars"] = len(bars)
     sec = Sec()
     out = {}
     for h in targets:
         d = bars.get(h["ticker"])
         if d is None or len(d) < 135:
+            dbg["skips"].append(f"{h['ticker']}: 일봉 {0 if d is None else len(d)}개")
             continue
         d = d.copy()
         if d.index[-1].date() == now_et.date():
@@ -959,9 +963,11 @@ def live_details(snap, minutes, now_et):
                    "market_cap_basic": h.get("market_cap"), "float_shares_outstanding": h.get("float")}
             it = build_item(row, d, accumulation_score(d))
             pr = precursor(model, d)
-        except Exception:
+        except Exception as e:
+            dbg["skips"].append(f"{h['ticker']}: {type(e).__name__} {e}"[:120])
             continue
         if not pr:
+            dbg["skips"].append(f"{h['ticker']}: 변동폭 기준 미달")
             continue
         it["pre"], it["est"], it["lists"] = pr, True, ["live"]
         apply_sec(it, sec.check(h["ticker"], now_et.date()))
@@ -986,11 +992,15 @@ def run_live(force=False):
     if not force and not prev.get("demo") and prev.get("volsum") == snap["volsum"]:
         log("직전 갱신과 거래량이 똑같음 (휴장일이거나 데이터가 멈춤) - 저장하지 않음")
         return
+    dbg = {}
     try:
-        snap["details"] = live_details(snap, minutes, now)
-    except Exception as e:
-        log(f"실시간 상세 분석 실패: {e}")
+        snap["details"] = live_details(snap, minutes, now, dbg)
+    except Exception:
+        import traceback
+        dbg["error"] = traceback.format_exc()[-800:]
+        log(f"실시간 상세 분석 실패: {dbg['error']}")
         snap["details"] = {}
+    snap["details_debug"] = dbg
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "live.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
     ign = [t for t, q in snap["quotes"].items() if q.get("ignite")]
