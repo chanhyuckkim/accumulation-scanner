@@ -970,6 +970,7 @@ def live_details(snap, minutes, now_et, dbg=None):
         if not pr:
             dbg["skips"].append(f"{h['ticker']}: 변동폭 기준 미달")
             continue
+        pr["drivers"] = [x.replace("어제 거래", "오늘 거래") for x in pr["drivers"]]   # 장중에는 마지막 봉이 오늘
         it["pre"], it["est"], it["lists"] = pr, True, ["live"]
         apply_sec(it, sec.check(h["ticker"], now_et.date()))
         it["score"] = int(round(float(np.clip(it["score"], 0, 100))))
