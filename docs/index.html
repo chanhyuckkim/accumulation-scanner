@@ -168,7 +168,7 @@ table.fit th,table.fit td{padding:10px 3px}
 "use strict";
 const $ = s => document.querySelector(s);
 const PART_NAMES = {absorb:"물량 흡수", obv:"OBV 다이버전스", cmf:"자금 흐름(CMF)", clv:"대량일 종가 위치", support:"저점 유지", updown:"상승/하락 거래량"};
-const state = {data:null, hist:[], live:null, bt:null, tab:"list", minScore:50, hideOffering:true, q:"", range:60, sub:"obv",
+const state = {data:null, hist:[], live:null, bt:null, rs:null, sort:"pre", minPre:90, tab:"list", minScore:50, hideOffering:true, q:"", range:60, sub:"obv",
                ov:{ma5:true, ma20:true, ma60:true, ma120:false, bb:false, avwap:true, vp:true}, open:null};
 try { const s = JSON.parse(localStorage.getItem("accum-prefs")||"{}");
       if (typeof s.minScore==="number") state.minScore=s.minScore;
@@ -182,6 +182,14 @@ const pct = (x, d=1) => x==null ? "-" : (x>0?"+":"") + x.toFixed(d) + "%";
 const cls = x => x>0 ? "up" : x<0 ? "down" : "";
 const px = p => p==null ? "-" : "$" + (p<1 ? p.toFixed(4) : p<10 ? p.toFixed(3) : p.toFixed(2));
 const scoreCls = s => s>=70 ? "s-hi" : s>=50 ? "s-mid" : "s-lo";
+const preCls = p => p>=98 ? "s-hi" : p>=90 ? "s-mid" : "s-lo";
+const hasModel = () => !!(state.data && state.data.model);
+const usePre = () => state.sort==="pre" && hasModel();
+const inAccum = it => !it.lists || it.lists.includes("accum");
+const badge = it => usePre() && it.pre
+  ? `<div class="score ${preCls(it.pre.pct)} num">${it.pre.pct}<small>전조 점수</small></div>`
+  : `<div class="score ${scoreCls(it.score)} num">${it.score}<small>매집 점수</small></div>`;
+const gradeOf = it => it.pre && hasModel() ? state.data.model.grades.find(g => g.label===it.pre.grade) : null;
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const tvUrl = (ex, t) => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent((ex||"")+":"+t)}`;
 
@@ -199,6 +207,8 @@ function renderPill(){
 function tags(it){
   const t = [], q = quote(it.ticker);
   if (q && q.ignite) t.push(`<span class="tag fire">지금 거래량 ${q.pace.toFixed(1)}배 페이스</span>`);
+  if (usePre() && inAccum(it) && it.score>=30) t.push(`<span class="tag blue">매집 ${it.score}점</span>`);
+  if (!usePre() && it.pre && it.pre.pct>=80) t.push(`<span class="tag blue">전조 ${it.pre.pct}점</span>`);
   if (it.streak >= 2) t.push(`<span class="tag blue">${it.streak}일째 포착</span>`);
   if (it.flags.includes("offering")) t.push('<span class="tag bad">증자 공시 주의</span>');
   if (it.flags.includes("shelf")) t.push('<span class="tag caution">선반등록 있음</span>');
@@ -223,14 +233,21 @@ function renderList(){
   const d = state.data;
   if (!d) { $("#main").innerHTML = '<div class="empty">아직 스캔 결과가 없습니다.<br>GitHub Actions에서 스캔을 한 번 실행해 주세요.</div>'; return; }
   const q = state.q.trim().toUpperCase();
-  const rows = d.results.filter(it => it.score >= state.minScore
+  const pre = usePre();
+  const rows = d.results.filter(it => (pre ? (it.pre && it.pre.pct >= state.minPre) : (inAccum(it) && it.score >= state.minScore))
       && !(state.hideOffering && it.flags.includes("offering"))
-      && (!q || it.ticker.includes(q) || (it.name||"").toUpperCase().includes(q)));
+      && (!q || it.ticker.includes(q) || (it.name||"").toUpperCase().includes(q)))
+    .sort((a,b) => pre ? b.pre.prob - a.pre.prob : b.score - a.score);
   let h = d.demo ? '<div class="banner">지금 보이는 것은 화면 확인용 샘플 데이터입니다. 첫 스캔이 끝나면 실제 종목으로 바뀝니다.</div>' : "";
-  h += evidenceLine();
+  if (hasModel()) h += `<div class="range" style="margin-bottom:12px"><button data-sort="pre" class="${pre?"on":""}">급등 전조 점수</button><button data-sort="accum" class="${pre?"":"on"}">매집 점수</button></div>`;
+  if (pre){ const M = d.model, g = M.grades[0];
+    h += `<button class="evi" id="evi">과거 검증: <b>전조 98점 이상</b>이던 ${g.n}건 중 <b>${g.event}%</b>가 ${M.horizon}일 안에 급등일(하루 +15%↑)을 맞았어요. 전체 소형주는 <b>${M.base.event}%</b>.
+      다만 그 매매의 중간 손익은 <b>${pct(g.median)}</b>, 도중에 −15% 넘게 빠진 경우가 <b>${g.dd15}%</b>였어요. 자세히 ›</button>`;
+  } else h += evidenceLine();
   h += `<div class="filters">
     <input type="search" id="q" placeholder="티커 검색" value="${esc(state.q)}">
-    ${[30,50,70].map(s => `<button class="chip ${state.minScore===s?"on":""}" data-min="${s}">${s}점↑</button>`).join("")}
+    ${pre ? [[90,"상위 10%"],[95,"상위 5%"],[98,"상위 2%"]].map(([v,l]) => `<button class="chip ${state.minPre===v?"on":""}" data-minpre="${v}">${l}</button>`).join("")
+          : [30,50,70].map(s => `<button class="chip ${state.minScore===s?"on":""}" data-min="${s}">${s}점↑</button>`).join("")}
     <button class="chip ${state.hideOffering?"on":""}" id="ho">증자 주의 숨김</button>
   </div>`;
   if (!rows.length) h += '<div class="empty">조건에 맞는 종목이 없습니다.<br>점수 기준을 낮춰 보세요.</div>';
@@ -239,11 +256,12 @@ function renderList(){
     h += `<button class="card" data-t="${esc(it.ticker)}">
       <div><span class="tk">${esc(it.ticker)}</span> <span class="px num">${px(p)} <span class="${cls(ch)}">${pct(ch,2)}</span></span>
         <div class="nm">${esc(it.name)}</div></div>
-      <div class="score ${scoreCls(it.score)} num">${it.score}<small>매집 점수</small></div>
+      ${badge(it)}
       <div class="row2"><canvas data-spark="${esc(it.ticker)}"></canvas>
         <div class="px num" style="color:var(--sub)">20일 <span class="${cls(m.ret20)}">${pct(m.ret20)}</span></div></div>
       <div class="tags">${tags(it)}</div>
-      ${it.reasons[0] ? `<div class="why">${esc(it.reasons[0])}</div>` : ""}
+      ${pre ? (it.pre.drivers.length ? `<div class="why">${esc(it.pre.drivers.join(" · "))}</div>` : "")
+            : (it.reasons[0] ? `<div class="why">${esc(it.reasons[0])}</div>` : "")}
     </button>`;
   });
   $("#main").innerHTML = h;
@@ -251,6 +269,8 @@ function renderList(){
   $("#q").oninput = e => { state.q = e.target.value; const pos = e.target.selectionStart; renderList(); const n=$("#q"); n.focus(); n.setSelectionRange(pos,pos); };
   document.querySelectorAll("[data-min]").forEach(b => b.onclick = () => { state.minScore = +b.dataset.min; savePrefs(); renderList(); });
   $("#ho").onclick = () => { state.hideOffering = !state.hideOffering; savePrefs(); renderList(); };
+  document.querySelectorAll("[data-minpre]").forEach(b => b.onclick = () => { state.minPre = +b.dataset.minpre; renderList(); });
+  document.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => { state.sort = b.dataset.sort; renderList(); });
   document.querySelectorAll(".card").forEach(b => b.onclick = () => openDetail(b.dataset.t));
   if ($("#evi")) $("#evi").onclick = () => setTab("hist");
 }
@@ -308,14 +328,25 @@ function openDetail(t){
   const it = state.data.results.find(x => x.ticker === t); if (!it) return;
   state.open = t;
   const m = it.metrics, W = state.data.weights, T = it.tech, V = T.vals, sec = it.sec, q = quote(t);
+  const M = state.data.model, G = gradeOf(it);
   const partSum = Object.keys(W).reduce((a,k) => a + it.parts[k]*W[k], 0);
   const maRow = k => V["ma"+k]==null ? "" : `<tr><td>${k}일선</td><td>${px(V["ma"+k])}</td><td class="${cls(V["vs_ma"+k])}">${pct(V["vs_ma"+k])}</td></tr>`;
   $("#detail").innerHTML = `
   <div class="dhead"><button class="back" id="back" aria-label="뒤로">‹</button>
     <div style="flex:1;min-width:0"><div class="tk">${esc(it.ticker)} <span class="px num">${px(q?q.price:it.price)} <span class="${cls(q?q.chg:m.day_chg)}">${pct(q?q.chg:m.day_chg,2)}</span></span></div>
       <div class="nm" style="max-width:none">${esc(it.name)}${it.sector?" · "+esc(it.sector):""}</div></div>
-    <div class="score ${scoreCls(it.score)} num">${it.score}<small>매집 점수</small></div></div>
+    ${badge(it)}</div>
   <div class="dbody">
+    ${it.pre && G ? `<div class="sec"><div class="h3r"><h3>급등 전조 점수 ${it.pre.pct}</h3><span>${esc(it.pre.grade)}</span></div>
+      <div class="note" style="margin:0 0 8px">소형주 전체에서 이 종목의 오늘 차트 상태가 '급등 직전에 자주 보이던 모습'과 얼마나 닮았는지의 순위입니다. 과거에 같은 등급이던 경우의 실제 결과:</div>
+      <table class="num fit"><tr><th>${M.horizon}거래일 기준</th><th>이 등급</th><th>전체 소형주</th></tr>
+        <tr><td>급등일이 온 비율</td><td><b>${G.event}%</b></td><td>${M.base.event}%</td></tr>
+        <tr><td>중간 손익<br><small>급등일 종가 또는 ${M.horizon}일째 매도</small></td><td class="${cls(G.median)}"><b>${pct(G.median)}</b></td><td class="${cls(M.base.median)}">${pct(M.base.median)}</td></tr>
+        <tr><td>평균 손익</td><td class="${cls(G.avg)}">${pct(G.avg)}</td><td class="${cls(M.base.avg)}">${pct(M.base.avg)}</td></tr>
+        <tr><td>이익으로 끝난 비율</td><td>${G.win}%</td><td>${M.base.win}%</td></tr>
+        <tr><td>도중에 −15% 이상 하락</td><td><b>${G.dd15}%</b></td><td>${M.base.dd15}%</td></tr></table>
+      ${it.pre.drivers.length ? `<div class="note"><b style="color:var(--text)">점수를 올린 요인</b> · ${esc(it.pre.drivers.join(" · "))}</div>` : ""}
+      <div class="note">급등 확률이 전체보다 높은 대신, 급등이 안 오면 크게 빠지는 종목 유형입니다. 과거 ${G.n}건 기준이고 상장폐지 종목은 빠져 있어 실제보다 좋게 보일 수 있어요.</div></div>` : ""}
     ${q ? `<div class="sec"><h3>지금 (뉴욕 ${esc(state.live.et_time)} 기준)</h3><div class="livebox num">
       <div><span>현재가</span><b>${px(q.price)}</b></div><div><span>등락률</span><b class="${cls(q.chg)}">${pct(q.chg,2)}</b></div>
       <div><span>거래량 페이스</span><b style="color:${q.ignite?"var(--up)":"inherit"}">${q.pace.toFixed(1)}배</b></div></div>
@@ -329,7 +360,7 @@ function openDetail(t){
       <div class="range" style="margin:10px 0 0">${[["obv","OBV"],["rsi","RSI"],["macd","MACD"]].map(([k,l]) => `<button data-sub="${k}" class="${state.sub===k?"on":""}">${l}</button>`).join("")}</div>
       <div class="note">파란 음영은 점수 계산에 쓰인 최근 10일입니다. 거래량 막대 위 검은 점은 20일 평균의 1.5배를 넘은 날, 빨간 점선은 최근 20일 거래량 가중 평균가(매집 구간 평균단가 추정)입니다.</div>
     </div>
-    <div class="sec"><div class="h3r"><h3>매집 근거</h3>${it.streak>=2?`<span>${it.streak}일째 포착</span>`:""}</div>
+    <div class="sec"><div class="h3r"><h3>매집 근거 <small style="font-weight:500;color:var(--sub)">· 매집 점수 ${it.score}</small></h3>${it.streak>=2?`<span>${it.streak}일째 포착</span>`:""}</div>
       <ul class="reasons">${it.reasons.length ? it.reasons.map(r => `<li>${esc(r)}</li>`).join("") : "<li>한 지표가 두드러지기보다 여러 지표가 조금씩 기여했어요.</li>"}</ul></div>
     <div class="sec"><h3>이 신호가 틀릴 수 있는 이유</h3>
       <ul class="reasons caut">${it.cautions.length ? it.cautions.map(r => `<li>${esc(r)}</li>`).join("") : "<li>자동으로 잡힌 반대 근거는 없어요. 그래도 뉴스와 공시는 직접 확인하세요.</li>"}</ul></div>
@@ -531,10 +562,37 @@ function btTable(rows, base){
   return `<div><table class="num fit"><tr><th>구분</th><th>+20% 급등</th><th>평균</th><th>−15% 급락</th></tr>
     ${rows.map(r => tr(r, esc(r.label))).join("")}${base ? tr(base, "전체 소형주 (비교 기준)") : ""}</table></div>`;
 }
+function renderResearch(){
+  const d = state.data, M = d && d.model, R = state.rs; let o = "";
+  if (M) o += `<div class="sec"><h3>급등 전조 점수의 과거 성적</h3>
+    <div class="note" style="margin:0 0 6px">${esc(M.definition)}. 오늘 종가에 사서 급등일 종가에 팔고, 급등일이 없으면 ${M.horizon}일째 종가에 판다고 가정했습니다. 모델을 만드는 데 쓰지 않은 최근 기간의 결과입니다.</div>
+    <table class="num fit"><tr><th>등급</th><th>급등일</th><th>중간</th><th>평균</th><th>−15%</th></tr>
+    ${M.grades.concat([{label:"전체 소형주", ...M.base}]).map(g => `<tr><td>${esc(g.label)}<br><small>${g.n.toLocaleString()}건 · 이익 ${g.win}%</small></td><td><b>${g.event}%</b></td><td class="${cls(g.median)}">${pct(g.median)}</td><td class="${cls(g.avg)}">${pct(g.avg)}</td><td>${g.dd15}%</td></tr>`).join("")}</table>
+    <div class="note">등급이 높을수록 급등일이 올 확률은 올라가지만, 중간 손익은 마이너스이고 큰 하락도 잦습니다. 소수의 큰 급등이 평균을 끌어올리는 구조입니다.</div></div>`;
+  const E = R && R.events;
+  if (E && E.conditions){ const A = E.anatomy, VP = E.volume_profile;
+    o += `<div class="sec"><h3>실제 급등 ${E.n_events}건의 공통점</h3>
+    <div class="note" style="margin:0 0 6px">소형주 ${E.tickers}종목의 약 2년치에서 찾은 '첫 급등일' ${E.n_events}건의 전날 차트를, 같은 종목의 아무 날 ${E.n_control.toLocaleString()}건과 비교했습니다. 배수가 클수록 급등 직전에 더 자주 보인 특징입니다.</div>
+    <table class="num fit"><tr><th>급등 전날의 모습</th><th>급등 전</th><th>평소</th><th>배수</th></tr>
+    ${E.conditions.map(c => `<tr><td>${esc(c.cond)}</td><td>${c.event_pct}%</td><td>${c.control_pct}%</td><td><b style="color:${c.lift>=1.5?"var(--up)":c.lift<=0.8?"var(--down)":"inherit"}">${c.lift}배</b></td></tr>`).join("")}</table></div>
+    <div class="sec"><h3>급등 전 10일의 거래량</h3>
+    <table class="num fit"><tr><th>급등 며칠 전</th>${VP.days.slice(-6).map(x => `<th>${-x}일</th>`).join("")}</tr>
+      <tr><td>급등 종목</td>${VP.event_median.slice(-6).map(x => `<td><b>${x.toFixed(2)}</b></td>`).join("")}</tr>
+      <tr><td>평소</td>${VP.control_median.slice(-6).map(x => `<td>${x.toFixed(2)}</td>`).join("")}</tr></table>
+    <div class="note">평소 거래량을 1로 본 중간값입니다. 급등 종목은 며칠 전까지 오히려 거래가 말라 있다가 전날에야 늘었습니다.</div></div>
+    <div class="sec"><h3>급등일 당일과 그 뒤</h3><ul class="reasons">
+      <li>급등일 상승폭 중간값 <b>${pct(A.day_median)}</b>, 그중 시가 갭이 <b>${pct(A.gap_median)}</b></li>
+      <li>시가부터 +10% 이상 떠서 시작한 경우 <b>${A.gap_ge10_share}%</b> — 장 시작 전에 뉴스가 나와, 미리 들고 있지 않으면 못 잡는 경우</li>
+      <li>시가 갭이 3% 미만이던 경우 <b>${A.gap_lt3_share}%</b> — 장중에 터진 경우</li>
+      <li>종가는 그날 고가보다 중간값 <b>${pct(A.close_vs_high_median)}</b> 아래에서 마감</li>
+      <li>다음 날 중간 등락 <b>${pct(A.next1_median)}</b> (오른 비율 ${A.next1_up_share}%), 5일 뒤 <b>${pct(A.next5_median)}</b> (오른 비율 ${A.next5_up_share}%)</li>
+      <li>급등 뒤 5일 안에 장중 고가가 급등일 종가보다 +10% 이상 간 경우 <b>${A.peak5_ge10_share}%</b></li></ul></div>`; }
+  return o;
+}
 function renderHist(){
-  const b = state.bt; let o = "";
+  const b = state.bt; let o = renderResearch();
   if (b && b.baseline){
-    o += `<div class="sec"><h3>과거 검증${b.demo?" (샘플)":""}</h3>
+    o += `<div class="sec"><h3>매집 점수의 과거 성적${b.demo?" (샘플)":""}</h3>
       <div class="note" style="margin:0 0 6px">같은 점수 공식을 ${esc(b.from)} ~ ${esc(b.to)}의 매일에 적용하고, 신호 뒤 ${b.horizon}거래일 동안 실제 주가가 어떻게 됐는지 센 결과입니다. 무작위 소형주 ${b.tickers}종목 기준.</div>
       ${btTable(b.buckets, b.baseline)}
       ${b.tune ? `<h3 style="margin-top:18px">점수 기준 자동 조정</h3>
@@ -548,7 +606,7 @@ function renderHist(){
       <div class="note">'+20% 급등'은 ${b.horizon}일 안에 장중 고가가 한 번이라도 +20%에 닿은 비율, '평균'과 '오른 비율'은 ${b.horizon}일 뒤 종가 기준입니다.
       점수가 높은 구간이 '전체 소형주'보다 뚜렷하게 좋아야 이 점수가 의미가 있습니다. 차이가 없거나 신호 수가 수십 건 이하면 믿지 마세요.
       지금 상장돼 있는 종목만 대상으로 했고(상장폐지 종목 제외), 공시 가감점은 반영되지 않았으며, 같은 종목의 연속된 날이 여러 번 세어집니다. 실제보다 좋게 나올 수 있어요.</div></div>`;
-  } else o += `<div class="sec"><h3>과거 검증</h3><div class="note" style="margin:0">아직 검증 결과가 없습니다. GitHub의 Actions 탭에서 '과거 검증'을 실행하면(또는 매주 토요일 자동 실행) 점수대별로 실제 급등 비율이 여기에 나옵니다.</div></div>`;
+  } else o += `<div class="sec"><h3>매집 점수의 과거 성적</h3><div class="note" style="margin:0">아직 검증 결과가 없습니다. GitHub의 Actions 탭에서 '과거 검증'을 실행하면(또는 매주 토요일 자동 실행) 점수대별로 실제 급등 비율이 여기에 나옵니다.</div></div>`;
 
   const h = state.hist.slice().sort((a,b2) => b2.date.localeCompare(a.date) || b2.score-a.score);
   const done = h.filter(e => e.days >= 5), avg = a => a.length ? a.reduce((s,x)=>s+x,0)/a.length : 0;
@@ -558,7 +616,7 @@ function renderHist(){
       <div><span>평균 수익률</span><b class="${cls(avg(done.map(e=>e.ret)))}">${done.length?pct(avg(done.map(e=>e.ret))):"-"}</b></div>
       <div><span>오른 비율</span><b>${done.length?(done.filter(e=>e.ret>0).length/done.length*100).toFixed(0)+"%":"-"}</b></div></div>
     <div><table class="num fit"><tr><th>종목 · 신호일</th><th>현재</th><th>최고</th><th>최저</th></tr>
-    ${h.map(e => `<tr><td><b>${esc(e.ticker)}</b> <small>${e.score}점</small><br><small>${esc(e.date)} · ${px(e.entry)} · ${e.days}일 경과</small></td>
+    ${h.map(e => `<tr><td><b>${esc(e.ticker)}</b> <small>${e.kind==="pre"?"전조":"매집"} ${e.score}점</small><br><small>${esc(e.date)} · ${px(e.entry)} · ${e.days}일 경과</small></td>
       <td class="${cls(e.ret)}">${pct(e.ret)}</td><td class="${cls(e.max_ret)}">${pct(e.max_ret)}</td><td class="${cls(e.min_ret)}">${pct(e.min_ret)}</td></tr>`).join("")}</table></div>
     <div class="note">앱이 실제로 신호를 낸 날의 종가에 샀다고 가정한 계산입니다. 과거 검증과 달리 미리 알 수 없던 결과라 가장 믿을 만한 기록입니다.</div></div>`;
   $("#main").innerHTML = o;
@@ -568,8 +626,9 @@ function renderHelp(){
   $("#main").innerHTML = `<div class="sec help">
   <h3>이 앱이 찾는 것</h3>
   <p>뉴스나 공시가 나오기 전, 누군가 여러 날에 걸쳐 조용히 물량을 모으는 듯한 흔적이 있는 미국 소형주입니다.</p>
-  <h3>세 가지를 나눠서 봅니다</h3>
+  <h3>네 가지를 나눠서 봅니다</h3>
   <ul>
+    <li><b>급등 전조 점수 (0~100)</b> — 실제 급등 직전의 차트 특징을 약 2년치 데이터로 학습한 통계 모델의 순위. 98이면 소형주 상위 2%. 급등 확률은 높지만 손실 위험도 큰 종목이 올라옵니다.</li>
     <li><b>매집 점수 (0~100)</b> — 며칠~몇 주간 물량이 모인 흔적이 얼마나 뚜렷한가. 매일 장 마감 후 계산.</li>
     <li><b>기술적 위치 (9개 중 몇 개)</b> — 20일선 위인지, 정배열인지, 돌파 직전인지 등 지금 차트 자리가 좋은가.</li>
     <li><b>실시간 거래량 페이스</b> — 오늘 장중에 평소보다 얼마나 빠르게 거래되는가. 약 10분마다 갱신.</li>
@@ -607,10 +666,10 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => setTab(
 
 const getJson = async f => { try { const r = await fetch(`data/${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
 async function load(){
-  [state.data, state.hist, state.live, state.bt] = await Promise.all([getJson("latest.json"), getJson("history.json"), getJson("live.json"), getJson("backtest.json")]);
+  [state.data, state.hist, state.live, state.bt, state.rs] = await Promise.all([getJson("latest.json"), getJson("history.json"), getJson("live.json"), getJson("backtest.json"), getJson("research.json")]);
   state.hist = state.hist || [];
   const d = state.data;
-  $("#meta").textContent = d ? `정밀 스캔 ${d.scan_date} 종가 기준 · 후보 ${d.results.length}개` + (d.stats.universe ? ` (소형주 ${d.stats.universe.toLocaleString()}개 중)` : "") : "데이터 없음";
+  $("#meta").textContent = d ? `${d.scan_date} 종가 기준 · 후보 ${d.results.length}개` + (d.stats.universe ? ` (소형주 ${d.stats.universe.toLocaleString()}개 중)` : "") : "데이터 없음";
   render();
 }
 // 1분마다 실시간 파일 확인. 새 정밀 스캔이 올라왔으면 전체를 다시 불러옴
