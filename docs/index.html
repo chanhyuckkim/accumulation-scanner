@@ -172,6 +172,9 @@ const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n)
 const tvUrl = (ex, t) => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent((ex?ex+":":"")+t)}`;
 const SECTOR = {"Technology Services":"IT 서비스","Electronic Technology":"전자·반도체","Health Technology":"제약·바이오","Finance":"금융","Retail Trade":"소매","Consumer Services":"소비자 서비스","Producer Manufacturing":"산업재","Energy Minerals":"에너지","Non-Energy Minerals":"광물·소재","Process Industries":"화학","Commercial Services":"기업 서비스","Transportation":"운송","Utilities":"전기·가스","Health Services":"의료 서비스","Consumer Non-Durables":"생활 소비재","Consumer Durables":"내구 소비재","Industrial Services":"산업 서비스","Distribution Services":"유통","Communications":"통신","Miscellaneous":"기타"};
 const sec = s => SECTOR[s] || s || "";
+/* 예전 형식의 긴 문장이 와도 짧게 보이도록 */
+const short = s => String(s||"").split(" - ")[0].replace(/\s*\([^)]{14,}\)/g, "").replace(/^[⚠△★]\s*/, "").trim();
+const CK = {above20:"20일선 위", ma20up:"20일선 상승", align:"정배열", avwap:"평균단가 위", squeeze:"변동폭 줄어듦", rsi:"RSI 적당", macd:"MACD 상승", nearhigh:"고점 근처", overhead:"위 매물 적음"};
 
 /* 신호 세기: 전조 점수 98↑ 강함, 95↑ 보통, 90↑ 약함 */
 const lvl = it => !it.pre ? 0 : it.pre.pct>=98 ? 3 : it.pre.pct>=95 ? 2 : it.pre.pct>=90 ? 1 : 0;
@@ -280,7 +283,7 @@ function openDetail(t){
       <div class="tiles"><div class="tile"><b>${Math.round(G.event)}%</b><span>10일 안에 급등</span><em>전체 ${Math.round(Mo.base.event)}%</em></div>
         <div class="tile"><b class="${cls(G.median)}">${pct(G.median,0)}</b><span>보통 손익</span><em>전체 ${pct(Mo.base.median,0)}</em></div>
         <div class="tile"><b>${Math.round(G.dd15)}%</b><span>크게 빠짐</span><em>전체 ${Math.round(Mo.base.dd15)}%</em></div></div>
-      ${it.pre.drivers.length ? `<div class="tags">${it.pre.drivers.map(x => `<span class="tag">${esc(x)}</span>`).join("")}</div>` : ""}
+      ${it.pre.drivers.length ? `<div class="tags">${it.pre.drivers.map(x => `<span class="tag">${esc(short(x))}</span>`).join("")}</div>` : ""}
       <div class="cap">같은 신호였던 과거 ${G.n}건의 결과</div></div>` : ""}
     ${q ? `<div class="box"><h3>지금 <span>뉴욕 ${esc(state.live.et_time)}</span></h3><div class="tiles">
       <div class="tile"><b>${px(q.price)}</b><span>현재가</span></div><div class="tile"><b class="${cls(q.chg)}">${pct(q.chg,1)}</b><span>오늘</span></div>
@@ -293,10 +296,10 @@ function openDetail(t){
       <div class="chartwrap"><canvas id="chart"></canvas></div>
       <div class="seg" style="margin:8px 0 0">${[["obv","OBV"],["rsi","RSI"],["macd","MACD"]].map(([k,l]) => `<button data-sub="${k}" class="${state.sub===k?"on":""}">${l}</button>`).join("")}</div>
     </div>
-    ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.slice(0,6).map(r => `<div class="li g"><i>✓</i><span>${esc(r)}</span></div>`).join("")}</div>` : ""}
-    ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.slice(0,6).map(r => `<div class="li w"><i>!</i><span>${esc(r)}</span></div>`).join("")}</div>` : ""}
+    ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.slice(0,6).map(r => `<div class="li g"><i>✓</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
+    ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.slice(0,6).map(r => `<div class="li w"><i>!</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     <div class="box"><h3>차트 상태 <span>${T.timing} / ${T.timing_max}</span></h3>
-      <div class="grid3">${T.checks.map(c => `<div class="ck ${c.ok?"ok":""}">${esc(c.label)}<small>${esc(c.detail)}</small></div>`).join("")}</div></div>
+      <div class="grid3">${T.checks.map(c => `<div class="ck ${c.ok?"ok":""}">${esc(CK[c.key]||c.label)}${c.detail.length<=12?`<small>${esc(c.detail)}</small>`:""}</div>`).join("")}</div></div>
     <div class="box"><h3>가격 눈금</h3>${lad.map(x => `<div class="lad num ${x.now?"now":""}"><span>${x.n}</span><span>${px(x.v)}${x.now?"":` <span class="${cls(x.v/p-1)}" style="margin-left:6px">${pct((x.v/p-1)*100,0)}</span>`}</span></div>`).join("")}</div>
     <div class="box"><h3>몇 주 살까</h3>
       <div class="kv" style="gap:0 10px"><div style="border:0;padding:0"><span>잃어도 되는 돈 ($)</span><input id="c_risk" type="number" inputmode="decimal" value="50" class="cin"></div>
@@ -525,8 +528,8 @@ function openLong(i){
   <div class="dbody">
     <div class="box"><h3>점수 <span>${esc(sec(it.sector))} 안에서 순위</span></h3>
       ${Object.keys(GN).map(g => `<div class="hb"><span>${GN[g]}</span><div class="t"><div class="f" style="width:${it.groups[g]}%"></div></div><b class="num">${it.groups[g]}</b></div>`).join("")}</div>
-    ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.map(r => `<div class="li g"><i>✓</i><span>${esc(r)}</span></div>`).join("")}</div>` : ""}
-    ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.map(r => `<div class="li w"><i>!</i><span>${esc(r)}</span></div>`).join("")}</div>` : ""}
+    ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.map(r => `<div class="li g"><i>✓</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
+    ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.map(r => `<div class="li w"><i>!</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     ${A ? `<div class="box"><h3>매출과 순이익 <span>${S?`매출 증가 ${S.rev_up_years}/${S.spans}년 · 흑자 ${S.profit_years}/${S.years}년`:""}</span></h3><canvas id="fin"></canvas>
       <div class="cap">회색 매출 · 파랑 순이익${S && S.rev_cagr!=null ? ` · 매출 연 ${pct(S.rev_cagr,0)}` : ""}</div></div>` : ""}
     ${H ? `<div class="box"><h3>주가 ${Math.round(H.weeks/52)}년</h3><canvas id="lpx"></canvas>
@@ -571,7 +574,7 @@ function renderHist(){
         <div class="tile"><b>${g[0].win}%</b><span>이긴 비율</span></div><div class="tile"><b>${Math.round(g[0].dd15)}%</b><span>크게 빠짐</span></div></div>
       <div class="cap">급등 = 하루 +15% 이상 · 최근 기간 ${g[0].n + g[1].n + g[2].n}건으로 확인</div></div>`; }
   if (E && E.conditions){ const top = E.conditions.filter(c => c.lift).slice(0,6), A = E.anatomy;
-    o += `<div class="box"><h3>급등 전날 흔했던 모습 <span>평소의 몇 배</span></h3>${bars(top.map(c => [c.cond, c.lift.toFixed(1)]), top[0].lift, "배")}
+    o += `<div class="box"><h3>급등 전날 흔했던 모습 <span>평소의 몇 배</span></h3>${bars(top.map(c => [short(c.cond).replace(/^최근 120일에 /,"").replace("이 평소","").slice(0,18), c.lift.toFixed(1)]), top[0].lift, "배")}
       <div class="cap">실제 급등 ${E.n_events}건 분석</div></div>
     <div class="box"><h3>급등한 날</h3><div class="tiles">
       <div class="tile"><b class="up">${pct(A.day_median,0)}</b><span>보통 상승폭</span></div>
