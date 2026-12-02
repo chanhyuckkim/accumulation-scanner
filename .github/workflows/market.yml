@@ -2,7 +2,7 @@ name: 장기투자 후보와 업종 흐름 (하루 1회)
 
 on:
   schedule:
-    - cron: "42 22 * * 1-5"   # 화~토 07:40 (한국 시간)
+    - cron: "13 22 * * 1-5"   # 화~토 07:40 (한국 시간)
   workflow_dispatch: {}
   push:                    # run/market.txt 파일이 바뀌면 바로 실행 (버튼 대신 쓰는 수동 실행 장치)
     paths: ["run/market.txt"]
