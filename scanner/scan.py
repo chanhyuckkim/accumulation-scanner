@@ -956,6 +956,7 @@ def live_details(snap, minutes, now_et, dbg=None):
             dbg["skips"].append(f"{h['ticker']}: 일봉 {0 if d is None else len(d)}개")
             continue
         d = d.copy()
+        d["Volume"] = d["Volume"].astype(float)
         if d.index[-1].date() == now_et.date():
             d.iloc[-1, d.columns.get_loc("Volume")] = float(d["Volume"].iloc[-1]) / frac
         try:
