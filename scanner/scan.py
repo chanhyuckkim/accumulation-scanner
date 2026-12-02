@@ -93,7 +93,8 @@ CONFIG = {
     "live_hot_change": (-3.0, 5.0),  # 그런데 등락률은 이 범위 (%)
     "live_min_dollar": 300_000,      # 오늘 지금까지 거래대금 하한 ($)
     "live_ignite_rvol": 2.0,         # 매집 후보의 '점화' 기준 배수
-    "live_detail_max": 15,           # 실시간 목록에서 상세 분석(차트·신호)을 붙일 종목 수
+    "live_gainer_change": 10.0,      # '지금 오르는 종목' 기준: 오늘 등락률 (%)
+    "live_detail_max": 12,           # 실시간 목록에서 상세 분석(차트·신호)을 붙일 종목 수
 
     # 과거 검증
     "backtest_sample": 350,          # 무작위로 뽑을 소형주 수
@@ -910,7 +911,7 @@ def live_snapshot(rows, minutes, now_et, demo=False):
     latest = read_json("latest.json") or {}
     accum = {x["ticker"]: x["score"] for x in latest.get("results", [])}
     lo, hi = CONFIG["live_hot_change"]
-    quotes, hot, volsum = {}, [], 0
+    quotes, hot, gainers, volsum = {}, [], [], 0
     for r in rows:
         t, price, vol = r.get("name"), r.get("close"), r.get("volume") or 0
         avg, chg = r.get("average_volume_10d_calc") or 0, r.get("change")
@@ -922,6 +923,10 @@ def live_snapshot(rows, minutes, now_et, demo=False):
         if t in accum:
             q["ignite"] = bool(pace >= CONFIG["live_ignite_rvol"])
             quotes[t] = q
+        if chg >= CONFIG["live_gainer_change"] and vol * price >= CONFIG["live_min_dollar"]:
+            gainers.append({"ticker": t, "name": r.get("description") or "", "exchange": r.get("exchange"),
+                            "market_cap": r.get("market_cap_basic"), "float": r.get("float_shares_outstanding"),
+                            "accum_score": accum.get(t), **q})
         pegged = 9.5 <= price <= 12 and abs(chg) < 0.5      # 10달러 근처에 묶여 거의 안 움직임: SPAC일 가능성이 높음
         if (pace >= CONFIG["live_hot_rvol"] and lo <= chg <= hi and not pegged
                 and vol * price >= CONFIG["live_min_dollar"]):
@@ -932,7 +937,8 @@ def live_snapshot(rows, minutes, now_et, demo=False):
     hot.sort(key=lambda x: (x["accum_score"] is None, -x["pace"]))
     return {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "et_time": now_et.strftime("%H:%M"), "minutes": minutes, "session_pct": round(frac * 100),
-            "early": minutes < 30, "demo": demo, "volsum": volsum, "quotes": quotes, "hot": hot[:50]}
+            "early": minutes < 30, "demo": demo, "volsum": volsum, "quotes": quotes, "hot": hot[:50],
+            "gainers": sorted(gainers, key=lambda x: -x["chg"])[:25]}
 
 
 def live_details(snap, minutes, now_et, dbg=None):
@@ -941,6 +947,8 @@ def live_details(snap, minutes, now_et, dbg=None):
     model = read_json("model.json")
     latest = {x["ticker"] for x in (read_json("latest.json") or {}).get("results", [])}
     targets = [h for h in snap["hot"] if h["ticker"] not in latest][: CONFIG["live_detail_max"]]
+    seen = {h["ticker"] for h in targets}
+    targets += [g for g in snap.get("gainers", []) if g["ticker"] not in latest and g["ticker"] not in seen][:10]
     dbg = dbg if dbg is not None else {}
     dbg.update({"model": bool(model), "targets": len(targets), "skips": []})
     if not model or not targets:
