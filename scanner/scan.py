@@ -80,6 +80,14 @@ CONFIG = {
     "pre_max_results": 40,
     "pre_history_pct": 95,       # 성과 추적에 기록할 기준
 
+    # 장기투자 후보 (재무 지표)
+    "lt_cap_range": (300_000_000, 10_000_000_000),   # 시가총액: 너무 작지도, 누구나 아는 대형주도 아닌 구간
+    "lt_min_dollar_volume": 2_000_000,               # 하루 거래대금 하한 ($)
+    "lt_min_price": 3.0,
+    "lt_weights": {"quality": 35, "growth": 25, "value": 25, "safety": 15},
+    "lt_max_results": 40,
+    "lt_history_top": 30,                            # 과거 실적/주가 추이를 받아올 상위 종목 수
+
     # 장중 실시간
     "live_hot_rvol": 3.0,            # '지금 터지는 중' 기준: 시간대 보정 거래량 배수
     "live_hot_change": (-3.0, 5.0),  # 그런데 등락률은 이 범위 (%)
@@ -1471,6 +1479,279 @@ def math_pow10(v):
 
 
 # --------------------------------------------------------------------------
+# 장기투자 후보 + 업종 흐름 (--mode market)
+#   재무 지표는 TradingView 스크리너에서 받는다. 필드 이름이 바뀔 수 있어 매번 쓸 수 있는 필드를 먼저 확인한다.
+#   점수 = 같은 업종(sector) 안에서의 순위 백분위를 묶은 것. 과거 시점의 재무 자료가 없어 과거 검증은 하지 못한다.
+# --------------------------------------------------------------------------
+# (키, 이름, 후보 필드들, 높을수록 좋은가, 묶음, 표시 형식)
+LT_FACTORS = [
+    ("roe", "ROE", ["return_on_equity", "return_on_equity_fq"], True, "quality", "{:.1f}%"),
+    ("roic", "ROIC", ["return_on_invested_capital", "return_on_invested_capital_fq"], True, "quality", "{:.1f}%"),
+    ("opm", "영업이익률", ["operating_margin", "operating_margin_ttm"], True, "quality", "{:.1f}%"),
+    ("gpm", "매출총이익률", ["gross_margin", "gross_margin_ttm"], True, "quality", "{:.1f}%"),
+    ("npm", "순이익률", ["net_margin", "net_margin_ttm", "after_tax_margin"], True, "quality", "{:.1f}%"),
+    ("rev_g", "매출 성장(1년)", ["total_revenue_yoy_growth_ttm", "revenue_growth_ttm_yoy"], True, "growth", "{:+.1f}%"),
+    ("eps_g", "EPS 성장(1년)", ["earnings_per_share_diluted_yoy_growth_ttm", "eps_diluted_growth_ttm_yoy"], True, "growth", "{:+.1f}%"),
+    ("rev_g3", "매출 성장(3년 연평균)", ["total_revenue_cagr_3y", "revenue_growth_3y_cagr", "total_revenue_3y_cagr"], True, "growth", "{:+.1f}%"),
+    ("pb", "PBR", ["price_book_fq", "price_book_ratio"], False, "value", "{:.2f}"),
+    ("pe", "PER", ["price_earnings_ttm"], False, "value", "{:.1f}"),
+    ("ev_ebitda", "EV/EBITDA", ["enterprise_value_ebitda_ttm"], False, "value", "{:.1f}"),
+    ("pfcf", "P/FCF", ["price_free_cash_flow_ttm"], False, "value", "{:.1f}"),
+    ("ps", "PSR", ["price_sales_current", "price_revenue_ttm", "price_sales_ratio"], False, "value", "{:.2f}"),
+    ("de", "부채비율(D/E)", ["debt_to_equity", "debt_to_equity_fq"], False, "safety", "{:.2f}"),
+    ("cr", "유동비율", ["current_ratio", "current_ratio_fq"], True, "safety", "{:.2f}"),
+]
+LT_EXTRA = ["description", "sector", "industry", "close", "market_cap_basic", "exchange", "average_volume_30d_calc",
+            "average_volume_10d_calc", "Perf.W", "Perf.1M", "Perf.3M", "Perf.Y", "Perf.5Y", "change",
+            "relative_volume_10d_calc", "dividends_yield_current", "dividend_yield_recent", "is_primary"]
+GROUP_KO = {"quality": "수익성", "growth": "성장", "value": "가격 매력", "safety": "재무 안전"}
+
+
+def tv_scan(columns, filters, limit=6000, sort=("market_cap_basic", "desc")):
+    payload = {"markets": ["america"], "symbols": {"query": {"types": []}, "tickers": []}, "options": {"lang": "en"},
+               "columns": columns, "filter": filters, "sort": {"sortBy": sort[0], "sortOrder": sort[1]}, "range": [0, limit]}
+    r = requests.post(TV_URL, json=payload, timeout=40, headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
+    r.raise_for_status()
+    return [dict(zip(columns, it["d"])) for it in r.json().get("data", [])]
+
+
+def tv_probe(fields):
+    """필드를 하나씩 요청해 보고 쓸 수 있는 것만 돌려준다."""
+    ok = []
+    for f in fields:
+        try:
+            tv_scan(["name", f], [{"left": "type", "operation": "equal", "right": "stock"}], limit=1)
+            ok.append(f)
+        except Exception:
+            pass
+        time.sleep(0.15)
+    return ok
+
+
+def run_longterm(debug):
+    cand = [f for fac in LT_FACTORS for f in fac[2]]
+    valid = set(tv_probe(cand + LT_EXTRA))
+    debug["fields_ok"] = sorted(valid)
+    debug["fields_missing"] = sorted(set(cand + LT_EXTRA) - valid)
+    use = {}                                   # 키 -> 실제 필드
+    for key, _, cands, *_ in LT_FACTORS:
+        f = next((x for x in cands if x in valid), None)
+        if f:
+            use[key] = f
+    extra = [f for f in LT_EXTRA if f in valid]
+    lo_cap, hi_cap = CONFIG["lt_cap_range"]
+    filters = [{"left": "type", "operation": "equal", "right": "stock"},
+               {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+               {"left": "market_cap_basic", "operation": "in_range", "right": [lo_cap, hi_cap]},
+               {"left": "close", "operation": "egreater", "right": CONFIG["lt_min_price"]}]
+    if "is_primary" in valid:
+        filters.append({"left": "is_primary", "operation": "equal", "right": True})
+    rows = tv_scan(["name"] + extra + list(use.values()), filters)
+    vol_f = "average_volume_30d_calc" if "average_volume_30d_calc" in valid else "average_volume_10d_calc"
+    rows = [r for r in rows if r.get("name") and "/" not in r["name"] and not is_spac(r)
+            and (r.get(vol_f) or 0) * (r.get("close") or 0) >= CONFIG["lt_min_dollar_volume"]]
+    debug["lt_universe"] = len(rows)
+
+    # 값 정리: 적자라서 의미 없는 배수(PER 등 0 이하)는 '없음'으로
+    vals = {k: np.array([np.nan if r.get(f) is None else float(r[f]) for r in rows]) for k, f in use.items()}
+    for k in ("pb", "pe", "ev_ebitda", "pfcf", "ps"):
+        if k in vals:
+            vals[k][vals[k] <= 0] = np.nan
+    sectors = np.array([r.get("sector") or "기타" for r in rows])
+    hb = {f[0]: f[3] for f in LT_FACTORS}
+    pct, med = {}, {}
+    for k, v in vals.items():
+        out_p, out_m = np.full(len(v), np.nan), np.full(len(v), np.nan)
+        for sname in set(sectors):
+            m = (sectors == sname) & ~np.isnan(v)
+            if m.sum() < 15:                         # 업종에 종목이 적으면 전체와 비교
+                m = ~np.isnan(v)
+                tgt = (sectors == sname) & ~np.isnan(v)
+            else:
+                tgt = m
+            ref = np.sort(v[m])
+            rank = np.searchsorted(ref, v[tgt], side="right") / len(ref) * 100
+            out_p[tgt] = rank if hb[k] else 100 - rank + 100 / len(ref)
+            out_m[tgt] = np.median(ref)
+        pct[k], med[k] = np.clip(out_p, 0, 100), out_m
+
+    groups = {g: [f[0] for f in LT_FACTORS if f[4] == g and f[0] in use] for g in GROUP_KO}
+    need = {"quality": 2, "growth": 1, "value": 2, "safety": 1}
+    W = CONFIG["lt_weights"]
+    items = []
+    for i, r in enumerate(rows):
+        g_score, ok = {}, True
+        for g, keys in groups.items():
+            xs = [pct[k][i] for k in keys if not np.isnan(pct[k][i])]
+            if len(xs) < min(need[g], len(keys)) or not xs:
+                ok = False
+                break
+            g_score[g] = float(np.mean(xs))
+        if not ok:
+            continue
+        v = {k: (None if np.isnan(vals[k][i]) else float(vals[k][i])) for k in use}
+        fin = (r.get("sector") or "") == "Finance"
+        # 최소 조건: 흑자, 매출이 줄지 않음, 빚이 과하지 않음(금융업 제외)
+        if (v.get("roe") is not None and v["roe"] <= 0) or (v.get("npm") is not None and v["npm"] <= 0):
+            continue
+        if v.get("rev_g") is not None and v["rev_g"] < -5:
+            continue
+        if not fin and v.get("de") is not None and v["de"] > 3:
+            continue
+        total = sum(g_score[g] * W[g] for g in W) / 100
+        factors = []
+        for key, label, _, higher, grp, fmt in LT_FACTORS:
+            if key in use and v[key] is not None:
+                factors.append({"key": key, "label": label, "group": grp, "value": round(v[key], 2), "text": fmt.format(v[key]),
+                                "pct": round(float(pct[key][i])), "sector_median": fmt.format(float(med[key][i]))})
+        strong = sorted([f for f in factors if f["pct"] >= 75], key=lambda f: -f["pct"])
+        weak = sorted([f for f in factors if f["pct"] <= 25], key=lambda f: f["pct"])
+        items.append({
+            "ticker": r["name"], "name": r.get("description") or "", "exchange": r.get("exchange"),
+            "sector": r.get("sector"), "industry": r.get("industry"), "price": r.get("close"),
+            "market_cap": r.get("market_cap_basic"), "score": round(total),
+            "groups": {g: round(x) for g, x in g_score.items()}, "factors": factors,
+            "reasons": [f"{f['label']} {f['text']} · 같은 업종 상위 {max(1, 100 - f['pct'])}% (업종 중간 {f['sector_median']})" for f in strong[:5]],
+            "cautions": [f"{f['label']} {f['text']} · 같은 업종 하위 {max(1, f['pct'])}% (업종 중간 {f['sector_median']})" for f in weak[:4]],
+            "perf": {k: r.get(f) for k, f in (("1m", "Perf.1M"), ("3m", "Perf.3M"), ("1y", "Perf.Y"), ("5y", "Perf.5Y"))},
+            "dividend_yield": r.get("dividends_yield_current", r.get("dividend_yield_recent")),
+        })
+    items.sort(key=lambda x: -x["score"])
+    items = items[: CONFIG["lt_max_results"]]
+    debug["lt_passed"] = len(items)
+
+    # 과거 실적(연간 4년)과 5년 주가: 상위 종목만
+    try:
+        import yfinance as yf
+        top = items[: CONFIG["lt_history_top"]]
+        px = yf.download([yahoo_symbol(it["ticker"]) for it in top], period="5y", interval="1wk",
+                         group_by="ticker", auto_adjust=True, threads=True, progress=False)
+        for it in top:
+            sym = yahoo_symbol(it["ticker"])
+            try:
+                cl = (px[sym] if isinstance(px.columns, pd.MultiIndex) else px)["Close"].dropna()
+                if len(cl) > 30:
+                    arr = cl.to_numpy(dtype=float)
+                    peak = np.maximum.accumulate(arr)
+                    it["price_hist"] = {"t": [x.strftime("%Y-%m-%d") for x in cl.index], "c": [round(float(x), 3) for x in arr],
+                                        "max_drawdown": round(float((arr / peak - 1).min() * 100), 1),
+                                        "weeks": int(len(arr)), "total_return": round(float((arr[-1] / arr[0] - 1) * 100), 1)}
+            except Exception as e:
+                debug.setdefault("lt_price_err", []).append(f"{sym}: {e}"[:120])
+            try:
+                inc = yf.Ticker(sym).income_stmt
+                yrs = []
+                for col in sorted(inc.columns):
+                    g = lambda name: (float(inc.loc[name, col]) if name in inc.index and pd.notna(inc.loc[name, col]) else None)
+                    yrs.append({"y": str(col.year), "rev": g("Total Revenue"), "op": g("Operating Income"), "ni": g("Net Income")})
+                yrs = [y for y in yrs if y["rev"]]
+                if len(yrs) >= 2:
+                    it["annual"] = yrs
+                    n_ = len(yrs) - 1
+                    it["annual_summary"] = {
+                        "rev_cagr": round(((yrs[-1]["rev"] / yrs[0]["rev"]) ** (1 / n_) - 1) * 100, 1) if yrs[0]["rev"] > 0 else None,
+                        "rev_up_years": sum(1 for a, b in zip(yrs, yrs[1:]) if b["rev"] > a["rev"]), "spans": n_,
+                        "profit_years": sum(1 for y in yrs if (y["ni"] or 0) > 0), "years": len(yrs)}
+                    s_ = it["annual_summary"]
+                    it["reasons"].append(f"최근 {s_['years']}개 회계연도 중 매출이 늘어난 해 {s_['rev_up_years']}/{s_['spans']}, 흑자인 해 {s_['profit_years']}/{s_['years']}"
+                                         + (f", 매출 연평균 {s_['rev_cagr']:+.1f}%" if s_["rev_cagr"] is not None else ""))
+            except Exception as e:
+                debug.setdefault("lt_annual_err", []).append(f"{sym}: {e}"[:120])
+            time.sleep(0.3)
+    except Exception as e:
+        debug["lt_history_err"] = str(e)[:300]
+
+    out = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "universe": len(rows),
+           "weights": W, "group_names": GROUP_KO, "cap_range": list(CONFIG["lt_cap_range"]),
+           "factors_used": [f[1] for f in LT_FACTORS if f[0] in use], "results": items}
+    (DATA_DIR / "longterm.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    log(f"장기투자 후보 {len(items)}개 저장 (대상 {len(rows)}종목, 지표 {len(use)}개)")
+
+
+def _news(sym, limit=3):
+    """야후 뉴스 제목 몇 개 (형식이 두 가지라 둘 다 처리)"""
+    import yfinance as yf
+    out = []
+    for n in (yf.Ticker(sym).news or [])[:8]:
+        c = n.get("content") or n
+        title = c.get("title")
+        url = ((c.get("canonicalUrl") or {}).get("url") or (c.get("clickThroughUrl") or {}).get("url") or n.get("link"))
+        pub = (c.get("provider") or {}).get("displayName") or n.get("publisher")
+        date = c.get("pubDate") or (datetime.fromtimestamp(n["providerPublishTime"], timezone.utc).isoformat() if n.get("providerPublishTime") else None)
+        if title and url and str(url).startswith("http"):
+            out.append({"title": title, "url": url, "publisher": pub, "date": (date or "")[:10]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def run_sectors(debug):
+    cols = ["name", "description", "sector", "industry", "close", "change", "Perf.W", "Perf.1M", "Perf.3M",
+            "relative_volume_10d_calc", "market_cap_basic"]
+    valid = set(tv_probe(cols[2:]))
+    cols = ["name", "description"] + [c for c in cols[2:] if c in valid]
+    rows = tv_scan(cols, [{"left": "type", "operation": "equal", "right": "stock"},
+                          {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+                          {"left": "market_cap_basic", "operation": "egreater", "right": 300_000_000}])
+    rows = [r for r in rows if r.get("industry") and not is_spac(r) and r.get("Perf.1M") is not None]
+    debug["sector_universe"] = len(rows)
+    by = {}
+    for r in rows:
+        by.setdefault(r["industry"], []).append(r)
+    inds = []
+    for name, rs in by.items():
+        if len(rs) < 6:
+            continue
+        g = lambda f: [x[f] for x in rs if x.get(f) is not None]
+        m1 = g("Perf.1M")
+        inds.append({"industry": name, "sector": rs[0].get("sector"), "n": len(rs),
+                     "w": round(float(np.median(g("Perf.W") or [0])), 1), "m1": round(float(np.median(m1)), 1),
+                     "m3": round(float(np.median(g("Perf.3M") or [0])), 1), "d": round(float(np.median(g("change") or [0])), 2),
+                     "up_share": round(float(np.mean([x > 0 for x in m1])) * 100),
+                     "rvol": round(float(np.median(g("relative_volume_10d_calc") or [1])), 2),
+                     "leaders": [{"ticker": x["name"], "name": x.get("description"), "m1": round(x["Perf.1M"], 1),
+                                  "cap": x.get("market_cap_basic")}
+                                 for x in sorted(rs, key=lambda x: -x["Perf.1M"])[:4]]})
+    # 열기 = 1주·1달 중간 등락과 거래량 쏠림의 순위를 합친 것
+    def ranks(key):
+        order = sorted(range(len(inds)), key=lambda i: inds[i][key])
+        rk = [0] * len(inds)
+        for pos, i in enumerate(order):
+            rk[i] = pos / max(len(inds) - 1, 1) * 100
+        return rk
+    rw, rm, rv = ranks("w"), ranks("m1"), ranks("rvol")
+    for i, x in enumerate(inds):
+        x["heat"] = round(0.35 * rw[i] + 0.45 * rm[i] + 0.20 * rv[i])
+    inds.sort(key=lambda x: -x["heat"])
+    for x in inds[:8]:                       # 가장 뜨거운 업종의 주도 종목 뉴스 제목
+        x["news"] = []
+        for ld in x["leaders"][:2]:
+            try:
+                for n in _news(yahoo_symbol(ld["ticker"]), 2):
+                    x["news"].append({**n, "ticker": ld["ticker"]})
+            except Exception as e:
+                debug.setdefault("news_err", []).append(f"{ld['ticker']}: {e}"[:120])
+            time.sleep(0.3)
+    out = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stocks": len(rows),
+           "hot": inds[:12], "cold": inds[-6:][::-1], "count": len(inds)}
+    (DATA_DIR / "sectors.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    log(f"업종 흐름 저장: 업종 {len(inds)}개, 가장 뜨거운 곳 {[x['industry'] for x in inds[:5]]}")
+
+
+def run_market():
+    import traceback
+    debug = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    for name, fn in (("longterm", run_longterm), ("sectors", run_sectors)):
+        try:
+            fn(debug)
+            debug[name] = "ok"
+        except Exception:
+            debug[name] = traceback.format_exc()[-1500:]
+            log(f"{name} 실패:\n{debug[name]}")
+    (DATA_DIR / "market_debug.json").write_text(json.dumps(debug, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
 # 데모/테스트용 가짜 데이터
 # --------------------------------------------------------------------------
 def synth(kind, seed, n=250):
@@ -1552,7 +1833,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     a = ap.parse_args()
     try:
@@ -1564,6 +1845,8 @@ if __name__ == "__main__":
             run_backtest()
         elif a.mode == "research":
             run_research()
+        elif a.mode == "market":
+            run_market()
         else:
             run()
     except Exception as e:
