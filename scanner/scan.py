@@ -43,6 +43,7 @@ CONFIG = {
     "max_market_cap": 2_000_000_000,    # 시가총액 상한 ($) - 소형주만
     "min_price": 0.5,                   # 주가 하한 ($)
     "min_dollar_volume": 150_000,       # 10일 평균 거래대금 하한 ($) - 너무 안 거래되는 종목 제외
+    "min_daily_range": 1.2,             # 최근 60일 평균 일중 변동폭(%) 하한 - 가격이 묶여 있는 종목 제외
     "min_volume_ramp": 1.15,            # 10일 평균 거래량 / 60일 평균 거래량 하한
     "perf_1m_range": (-20.0, 30.0),     # 최근 1개월 등락률 범위 (%) - 이미 급등/급락한 종목 제외
     "max_candidates": 250,              # 2단계로 넘길 최대 종목 수
@@ -154,12 +155,19 @@ def stage1_universe():
     raise RuntimeError(f"TradingView 스크리너 요청 실패: {last_err}")
 
 
+SPAC_NAME = re.compile(r"\bacquisition\b|\bSPAC\b|blank.?check", re.I)
+
+
+def is_spac(row):
+    return bool(SPAC_NAME.search(row.get("description") or ""))
+
+
 def stage1_prefilter(rows):
     out = []
     lo, hi = CONFIG["perf_1m_range"]
     for r in rows:
         t = r.get("name") or ""
-        if not t or "/" in t:
+        if not t or "/" in t or is_spac(r):
             continue
         v10 = r.get("average_volume_10d_calc") or 0
         base = r.get("average_volume_60d_calc") or r.get("average_volume_90d_calc")
@@ -214,6 +222,10 @@ def fetch_bars(tickers, period="1y"):
                 d = df[s] if isinstance(df.columns, pd.MultiIndex) else df
                 d = d[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 d = d[d["Volume"] > 0]
+                now_et = datetime.now(ZoneInfo("America/New_York"))
+                if (len(d) and d.index[-1].date() == now_et.date()
+                        and (9, 30) <= (now_et.hour, now_et.minute) < (16, 20)):
+                    d = d.iloc[:-1]
                 if len(d) >= 75:
                     bars[syms[s]] = d
             except Exception:
@@ -315,7 +327,7 @@ def accumulation_score(d: pd.DataFrame):
         cautions.append("주가 1달러 미만 - 상장 유지 요건 미달, 주식병합 위험이 있는 구간")
 
     metrics = {
-        "dollar10": round(dollar10),
+        "dollar10": round(dollar10), "range60": round(float(rng[-60:].mean() * 100), 2),
         "vol_ratio": round(vr, 2), "busy_days": busy_days,
         "ret10": round(ret10 * 100, 1), "ret20": round(ret20 * 100, 1),
         "obv_norm": round(obv_norm, 2), "cmf": round(float(cmf), 2),
@@ -734,7 +746,8 @@ def save_latest(results, scan_date, stats, demo=False):
 
 def run():
     load_tuned_weights()
-    rows = stage1_prefilter(stage1_universe())
+    universe = stage1_universe()
+    rows = stage1_prefilter(universe)
     if not rows:
         raise RuntimeError("후보가 0개입니다 (스크리너 응답 확인 필요)")
     by_ticker = {r["name"]: r for r in rows}
@@ -753,7 +766,10 @@ def run():
         if d.index[-1].strftime("%Y-%m-%d") != scan_date:   # 거래정지 등으로 최신 봉이 없는 종목 제외
             continue
         try:
-            items.append(build_item(row, d, accumulation_score(d)))
+            sc = accumulation_score(d)
+            if sc["metrics"]["range60"] < CONFIG["min_daily_range"]:
+                continue
+            items.append(build_item(row, d, sc))
         except Exception as e:
             log(f"  {t}: 점수 계산 실패 ({e})")
     # 소형주 지수(IWM) 대비 강도: 시장이 빠질 때 버티는 종목인지
@@ -799,7 +815,7 @@ def run():
         if (read_json(f) or {}).get("demo"):
             (DATA_DIR / f).unlink()
 
-    save_latest(results, scan_date, {"universe": len(rows), "scored": len(items), "shown": len(results)})
+    save_latest(results, scan_date, {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)})
     update_history(results, bars, scan_date)
     log(f"완료: {scan_date} 기준 {len(results)}개 저장")
     for it in results[:10]:
@@ -830,7 +846,7 @@ def live_snapshot(rows, minutes, now_et, demo=False):
     for r in rows:
         t, price, vol = r.get("name"), r.get("close"), r.get("volume") or 0
         avg, chg = r.get("average_volume_10d_calc") or 0, r.get("change")
-        if not t or not price or not avg or chg is None:
+        if not t or not price or not avg or chg is None or is_spac(r):
             continue
         volsum += int(vol)
         pace = vol / (avg * frac)          # 시간대 보정 거래량 배수: 이 속도면 평소 하루의 몇 배
@@ -890,6 +906,8 @@ def backtest_stats(bars, step=2, finra=None):
             except Exception:
                 continue
             m, e = sc["metrics"], c[i]
+            if m["range60"] < CONFIG["min_daily_range"]:
+                continue
             is_cand = m["vol_ratio"] >= CONFIG["min_volume_ramp"] and lo <= m["ret20"] <= hi
             rec.append([sc["parts"][k] for k in keys]
                        + [0.6 if "already_moved" in sc["flags"] else 1.0,
@@ -980,7 +998,7 @@ def load_tuned_weights():
 
 def run_backtest():
     rows = [r for r in stage1_universe()
-            if r.get("name") and "/" not in r["name"]
+            if r.get("name") and "/" not in r["name"] and not is_spac(r)
             and (r.get("average_volume_10d_calc") or 0) * (r.get("close") or 0) >= CONFIG["min_dollar_volume"]]
     random.Random(datetime.now(timezone.utc).strftime("%G-%V")).shuffle(rows)   # 주마다 다른 표본
     tickers = [r["name"] for r in rows[: CONFIG["backtest_sample"]]]
