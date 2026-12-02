@@ -155,7 +155,7 @@ def stage1_universe():
     raise RuntimeError(f"TradingView 스크리너 요청 실패: {last_err}")
 
 
-SPAC_NAME = re.compile(r"\bacquisition\b|\bSPAC\b|blank.?check", re.I)
+SPAC_NAME = re.compile(r"acquisition|\bSPAC\b|blank.?check|capital corp(oration)?\.? [IVX]+$", re.I)
 
 
 def is_spac(row):
@@ -854,7 +854,8 @@ def live_snapshot(rows, minutes, now_et, demo=False):
         if t in accum:
             q["ignite"] = bool(pace >= CONFIG["live_ignite_rvol"])
             quotes[t] = q
-        if (pace >= CONFIG["live_hot_rvol"] and lo <= chg <= hi
+        pegged = 9.5 <= price <= 12 and abs(chg) < 0.5      # 10달러 근처에 묶여 거의 안 움직임: SPAC일 가능성이 높음
+        if (pace >= CONFIG["live_hot_rvol"] and lo <= chg <= hi and not pegged
                 and vol * price >= CONFIG["live_min_dollar"]):
             hot.append({"ticker": t, "name": r.get("description") or "", "exchange": r.get("exchange"),
                         "market_cap": r.get("market_cap_basic"), "float": r.get("float_shares_outstanding"),
