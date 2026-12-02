@@ -75,6 +75,11 @@ CONFIG = {
     "history_min_score": 50,
     "history_track_days": 60,    # 기록 후 이 기간(달력일) 동안 수익률 갱신
 
+    # 급등 전조 점수 (연구 모드에서 만든 통계 모델)
+    "pre_show_pct": 90,          # 전체 소형주 중 상위 몇 % 이상을 목록에 올릴지 (90 = 상위 10%)
+    "pre_max_results": 40,
+    "pre_history_pct": 95,       # 성과 추적에 기록할 기준
+
     # 장중 실시간
     "live_hot_rvol": 3.0,            # '지금 터지는 중' 기준: 시간대 보정 거래량 배수
     "live_hot_change": (-3.0, 5.0),  # 그런데 등락률은 이 범위 (%)
@@ -682,14 +687,18 @@ def update_history(results, bars, scan_date):
     # 새로 기록: 최근 15일 안에 이미 기록된 종목은 다시 넣지 않음(첫 신호일 유지)
     recent = {e["ticker"] for e in hist
               if (today - datetime.strptime(e["date"], "%Y-%m-%d").date()).days <= 15}
+    recent = {(e["ticker"], e.get("kind", "accum")) for e in hist
+              if (today - datetime.strptime(e["date"], "%Y-%m-%d").date()).days <= 15}
     added = 0
-    for it in results:
-        if added >= CONFIG["history_top"] or it["score"] < CONFIG["history_min_score"]:
-            break
-        if it["ticker"] in recent or "offering" in it["flags"]:
+    picks = [(it, "accum", it["score"]) for it in sorted(results, key=lambda x: -x["score"])
+             if "accum" in it.get("lists", ["accum"]) and it["score"] >= CONFIG["history_min_score"]][: CONFIG["history_top"]]
+    picks += [(it, "pre", it["pre"]["pct"]) for it in sorted([x for x in results if x.get("pre")], key=lambda x: -x["pre"]["prob"])
+              if it["pre"]["pct"] >= CONFIG["pre_history_pct"]][: CONFIG["history_top"]]
+    for it, kind, val in picks:
+        if (it["ticker"], kind) in recent or "offering" in it["flags"]:
             continue
-        hist.append({"date": scan_date, "ticker": it["ticker"], "name": it["name"],
-                     "score": it["score"], "entry": it["price"],
+        hist.append({"date": scan_date, "ticker": it["ticker"], "name": it["name"], "kind": kind,
+                     "score": val, "entry": it["price"],
                      "last": it["price"], "ret": 0.0, "max_ret": 0.0, "min_ret": 0.0, "days": 0})
         added += 1
 
@@ -734,12 +743,13 @@ def read_json(name):
         return None
 
 
-def save_latest(results, scan_date, stats, demo=False):
+def save_latest(results, scan_date, stats, demo=False, model=None):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "scan_date": scan_date, "demo": demo, "stats": stats,
         "weights": CONFIG["weights"], "results": results,
+        "model": ({k: model[k] for k in ("definition", "horizon", "base", "grades", "generated_at")} if model else None),
     }
     (DATA_DIR / "latest.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -752,8 +762,14 @@ def run():
         raise RuntimeError("후보가 0개입니다 (스크리너 응답 확인 필요)")
     by_ticker = {r["name"]: r for r in rows}
     today = datetime.now(timezone.utc).date()
-    extra = [t for t in history_tickers(today) if t not in by_ticker]
-    bars = fetch_bars(list(by_ticker) + extra)
+    model = read_json("model.json")
+    all_rows = {}
+    if model:        # 급등 전조 점수는 거래량 증가 여부와 상관없이 소형주 전체에 매긴다
+        all_rows = {r["name"]: r for r in universe
+                    if r.get("name") and "/" not in r["name"] and not is_spac(r)
+                    and (r.get("average_volume_10d_calc") or 0) * (r.get("close") or 0) >= CONFIG["min_dollar_volume"]}
+    extra = [t for t in list(all_rows) + history_tickers(today) if t not in by_ticker]
+    bars = fetch_bars(list(by_ticker) + list(dict.fromkeys(extra)))
     if len([t for t in by_ticker if t in bars]) < max(5, len(by_ticker) // 10):
         raise RuntimeError("일봉 데이터를 거의 받지 못했습니다 (Yahoo 일시 차단 가능) - 이전 결과를 유지합니다")
 
@@ -794,14 +810,62 @@ def run():
     items.sort(key=lambda x: x["score"], reverse=True)
     log(f"[2단계] 점수 계산 {len(items)}개")
 
+    # ---- 급등 전조 점수: 소형주 전체에 매기고 상위만 목록에 추가
+    pre_items = []
+    if model:
+        have = {it["ticker"]: it for it in items}
+        scored = []
+        for t, row in {**all_rows, **by_ticker}.items():
+            d = bars.get(t)
+            if d is None or len(d) < 135 or d.index[-1].strftime("%Y-%m-%d") != scan_date:
+                continue
+            pr = precursor(model, d)
+            if pr:
+                scored.append((t, row, pr))
+        log(f"[전조] 소형주 {len(scored)}개에 급등 전조 점수 계산")
+        for t, row, pr in scored:
+            if t in have:
+                have[t]["pre"] = pr
+        top = sorted([x for x in scored if x[2]["pct"] >= CONFIG["pre_show_pct"]], key=lambda x: -x[2]["prob"])
+        for t, row, pr in top[: CONFIG["pre_max_results"]]:
+            if t in have:
+                pre_items.append(have[t])
+                continue
+            try:
+                it = build_item(row, bars[t], accumulation_score(bars[t]))
+            except Exception:
+                continue
+            it["pre"] = pr
+            if iwm20 is not None:
+                it["metrics"]["rel20"] = round(it["metrics"]["ret20"] - iwm20, 1)
+            pre_items.append(it)
+        extra_new = [it for it in pre_items if it["ticker"] not in have]
+        if extra_new:
+            fin2 = finra_load(last_days[-CONFIG["offex_days"]:], [it["ticker"] for it in extra_new])
+            for it in extra_new:
+                d = bars[it["ticker"]]
+                ox = offex_metrics(d, len(d) - 1, it["ticker"], fin2)
+                if ox:
+                    it["offex"] = ox
+
     sec = Sec()
     scan_day = datetime.strptime(scan_date, "%Y-%m-%d").date()
-    for it in items[: CONFIG["sec_check_top"]]:
+    sec_targets = items[: CONFIG["sec_check_top"]]
+    sec_targets += [it for it in pre_items[:25] if it not in sec_targets]
+    for it in sec_targets:
         apply_sec(it, sec.check(it["ticker"], scan_day))
-    for it in items:
+    for it in items + [x for x in pre_items if x not in items]:
         it["score"] = int(round(float(np.clip(it["score"], 0, 100))))
     items.sort(key=lambda x: x["score"], reverse=True)
     results = [it for it in items if it["score"] >= CONFIG["min_score"]][: CONFIG["max_results"]]
+    for it in results:
+        it["lists"] = ["accum"]
+    for it in pre_items:                      # 전조 상위 종목을 합침 (양쪽에 다 있으면 표시만 추가)
+        if it in results:
+            it["lists"].append("pre")
+        else:
+            it["lists"] = ["pre"]
+            results.append(it)
 
     # 연속 포착 일수: 어제도 목록에 있었으면 +1 (며칠째 같은 신호가 유지되는지)
     prev = read_json("latest.json") or {}
@@ -815,7 +879,8 @@ def run():
         if (read_json(f) or {}).get("demo"):
             (DATA_DIR / f).unlink()
 
-    save_latest(results, scan_date, {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)})
+    save_latest(results, scan_date, {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)},
+                model=model)
     update_history(results, bars, scan_date)
     log(f"완료: {scan_date} 기준 {len(results)}개 저장")
     for it in results[:10]:
@@ -1055,6 +1120,8 @@ def research_features(d, i):
         "하루 변동폭 ATR%": tv["atr_pct"], "60일 평균 변동폭%": m["range60"],
         "주가(로그)": float(np.log10(c[-1])), "거래대금(로그)": float(np.log10(max(m["dollar10"], 1))),
         "최근 120일 급등일 횟수": int((dr[-120:] >= JUMP_RET).sum()),
+        "전날 거래량/평소": float(min(v[-1] / max(v[-21:-1].mean(), 1), 20)), "전날 등락%": float(dr[-1] * 100),
+        "최근 3일 조용한 대량거래일": float(((v[-3:] / max(v[-23:-3].mean(), 1) >= 2) & (abs(dr[-3:]) <= 0.05)).any()),
         "기술적 위치 개수": 0,   # 아래에서 채움
     }
 
@@ -1283,6 +1350,58 @@ def event_study(bars):
             "peak5_median": med(anat["peak5"]), "peak5_ge10_share": share(anat["peak5"], lambda y: y >= 0.10),
         },
     }
+
+
+# --------------------------------------------------------------------------
+# 급등 전조 점수: 연구 모드가 저장한 모델(model.json)을 오늘 데이터에 적용
+# --------------------------------------------------------------------------
+DRIVER_TEXT = {
+    "60일 평균 변동폭%": "평소 하루 변동폭 {v:.1f}%", "하루 변동폭 ATR%": "최근 하루 변동폭 {v:.1f}%",
+    "볼린저 폭 순위%": "볼린저 밴드 폭 순위 하위 {v:.0f}%", "5일 거래량/평소": "최근 5일 거래량 평소의 {v:.1f}배",
+    "10일 거래량/평소": "최근 10일 거래량 평소의 {v:.1f}배", "10일 중 최대 하루 거래량 배수": "10일 중 최대 하루 거래량 {v:.1f}배",
+    "거래량 많은 날 수(10일)": "10일 중 거래량 많은 날 {v:.0f}일", "최근 120일 급등일 횟수": "최근 120일 급등일 {v:.0f}번",
+    "20일선 대비%": "20일선 대비 {v:+.1f}%", "60일선 대비%": "60일선 대비 {v:+.1f}%", "20일선 기울기%": "20일선 기울기 {v:+.1f}%",
+    "120일 고점 대비%": "120일 고점 대비 {v:+.0f}%", "20일 고점까지%": "20일 고점까지 {v:.1f}%",
+    "5일 등락%": "5일 등락 {v:+.1f}%", "10일 등락%": "10일 등락 {v:+.1f}%", "20일 등락%": "20일 등락 {v:+.1f}%", "60일 등락%": "60일 등락 {v:+.0f}%",
+    "RSI": "RSI {v:.0f}", "CMF": "CMF {v:+.2f}", "OBV 순매수 비중": "OBV 순매수 비중 {v:+.2f}", "상승/하락 거래량": "상승/하락 거래량 {v:.1f}배",
+    "위쪽 매물%": "위쪽 매물 {v:.0f}%", "매집단가 대비%": "매집 평균단가 대비 {v:+.1f}%",
+    "대량일 종가 위치": "대량일 종가 위치 {v:.2f}", "저점 유지": "저점 유지 {v:.2f}",
+    "전날 거래량/평소": "전날 거래량 평소의 {v:.1f}배", "전날 등락%": "전날 등락 {v:+.1f}%",
+    "최근 3일 조용한 대량거래일": "최근 3일 안에 거래량만 터지고 주가는 조용했던 날 있음",
+}
+
+
+def precursor(model, d):
+    """반환: dict(prob, pct, grade, grade_stats, drivers) 또는 None"""
+    try:
+        f = research_features(d, len(d) - 1)
+    except Exception:
+        return None
+    if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"]:
+        return None
+    x = np.nan_to_num(np.array([f[k] for k in model["features"]], dtype=float))
+    z = (np.clip(x, model["lo"], model["hi"]) - np.array(model["mu"])) / np.array(model["sd"])
+    contrib = z * np.array(model["coef"])
+    prob = 1 / (1 + np.exp(-(contrib.sum() + model["intercept"])))
+    pct = float(np.clip(np.searchsorted(model["pct_grid"], prob), 0, 100))
+    grade = next((g for g in model["grades"] if pct >= g["min_pct"]), model["grades"][-1])
+    drivers = []
+    for j in np.argsort(-contrib)[:4]:
+        k = model["features"][j]
+        if contrib[j] > 0.05 and k in DRIVER_TEXT:
+            v = math_pow10(x[j]) if k.endswith("(로그)") else x[j]
+            drivers.append(DRIVER_TEXT[k].format(v=v))
+    px_, dv_ = 10 ** f["주가(로그)"], 10 ** f["거래대금(로그)"]
+    ji, jd = model["features"].index("주가(로그)"), model["features"].index("거래대금(로그)")
+    if contrib[ji] > 0.05:
+        drivers.append(f"낮은 주가 (${px_:.2f})")
+    if contrib[jd] > 0.05:
+        drivers.append(f"적은 거래대금 (하루 약 ${dv_:,.0f})")
+    return {"prob": round(float(prob) * 100, 1), "pct": round(pct), "grade": grade["label"], "drivers": drivers[:4]}
+
+
+def math_pow10(v):
+    return 10 ** v
 
 
 # --------------------------------------------------------------------------
