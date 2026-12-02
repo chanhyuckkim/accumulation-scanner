@@ -5,6 +5,8 @@ on:
     # 화~토 07:10 (한국 시간) = 미국장 마감 후. cron은 UTC 기준.
     - cron: "10 22 * * 1-5"
   workflow_dispatch: {}   # Actions 탭에서 수동 실행 버튼
+  push:                    # run/scan.txt 파일이 바뀌면 바로 실행 (버튼 대신 쓰는 수동 실행 장치)
+    paths: ["run/scan.txt"]
 
 permissions:
   contents: write
