@@ -1,0 +1,255 @@
+{
+ "at": "2026-12-03T04:24:39+00:00",
+ "tv": {
+  "total": 2744,
+  "got": 2744,
+  "exchanges": [
+   "KRX"
+  ],
+  "sample": [
+   {
+    "name": "005935",
+    "description": "삼성전자1우선주",
+    "close": 164900,
+    "change": 3.841309823677582,
+    "volume": 1771638,
+    "average_volume_10d_calc": 3819621.5,
+    "relative_volume_10d_calc": 0.4430361308020865,
+    "market_cap_basic": 1236306112896729,
+    "exchange": "KRX"
+   },
+   {
+    "name": "005930",
+    "description": "삼성전자보통주",
+    "close": 201000,
+    "change": 2.813299232736573,
+    "volume": 8343154,
+    "average_volume_10d_calc": 16797570.8,
+    "relative_volume_10d_calc": 0.4837473514987983,
+    "market_cap_basic": 1236306112896729,
+    "exchange": "KRX"
+   },
+   {
+    "name": "000660",
+    "description": "에스케이하이닉스보통주",
+    "close": 1352000,
+    "change": 4.725019364833463,
+    "volume": 1880126,
+    "average_volume_10d_calc": 3808790.2,
+    "relative_volume_10d_calc": 0.4828530470261443,
+    "market_cap_basic": 888517023925781,
+    "exchange": "KRX"
+   },
+   {
+    "name": "402340",
+    "description": "SK스퀘어보통주",
+    "close": 864000,
+    "change": 3.349282296650718,
+    "volume": 399999,
+    "average_volume_10d_calc": 579268.7,
+    "relative_volume_10d_calc": 0.6934428744665894,
+    "market_cap_basic": 105971833190918,
+    "exchange": "KRX"
+   },
+   {
+    "name": "373220",
+    "description": "LG에너지솔루션보통주",
+    "close": 323000,
+    "change": 1.0954616588419406,
+    "volume": 111864,
+    "average_volume_10d_calc": 256813.2,
+    "relative_volume_10d_calc": 0.4151373882683534,
+    "market_cap_basic": 75465000000000,
+    "exchange": "KRX"
+   },
+   {
+    "name": "006090",
+    "description": "사조오양보통주",
+    "close": 8040,
+    "change": -0.7407407407407408,
+    "volume": 190,
+    "average_volume_10d_calc": 2162.1,
+    "relative_volume_10d_calc": 0.08355321020228672,
+    "market_cap_basic": 76606821785,
+    "exchange": "KRX"
+   },
+   {
+    "name": "029480",
+    "description": "광무",
+    "close": 1355,
+    "change": 3.1202435312024352,
+    "volume": 435500,
+    "average_volume_10d_calc": 868967.5,
+    "relative_volume_10d_calc": 0.5018573909131431,
+    "market_cap_basic": 76602482712,
+    "exchange": "KRX"
+   },
+   {
+    "name": "014950",
+    "description": "삼익제약",
+    "close": 7690,
+    "change": 2.2606382978723407,
+    "volume": 161927,
+    "average_volume_10d_calc": 455005.4,
+    "relative_volume_10d_calc": 0.31013220077663767,
+    "market_cap_basic": 76551288443,
+    "exchange": "KRX"
+   }
+  ],
+  "symbols_sample": [
+   "KRX:005935",
+   "KRX:005930",
+   "KRX:000660",
+   "KRX:402340",
+   "KRX:373220"
+  ],
+  "fields_ok": [
+   "sector",
+   "industry",
+   "float_shares_outstanding",
+   "total_shares_outstanding",
+   "average_volume_60d_calc",
+   "Perf.1M",
+   "Perf.W",
+   "Perf.3M",
+   "Perf.Y",
+   "is_primary",
+   "return_on_equity",
+   "operating_margin",
+   "price_book_fq",
+   "price_earnings_ttm",
+   "total_revenue_yoy_growth_ttm",
+   "debt_to_equity",
+   "net_margin",
+   "currency"
+  ],
+  "small_liquid": 729,
+  "limit_up_today": [
+   [
+    "052400",
+    "코나아이",
+    29.9
+   ],
+   [
+    "471800",
+    "AL Robot Co., Ltd.",
+    30.0
+   ],
+   [
+    "046120",
+    "오르비텍",
+    29.9
+   ],
+   [
+    "059210",
+    "메타바이오메드",
+    30.0
+   ],
+   [
+    "900270",
+    "헝셩그룹유한회사",
+    29.9
+   ],
+   [
+    "060900",
+    "에이전트에이아이",
+    29.9
+   ],
+   [
+    "070300",
+    "엑스큐어",
+    30
+   ]
+  ],
+  "chg_ge15_today": 30
+ },
+ "yahoo": {
+  "syms": [
+   "005935.KS",
+   "005930.KS",
+   "000660.KS",
+   "077360.KS",
+   "104700.KS",
+   "403550.KS",
+   "006090.KS",
+   "029480.KS",
+   "014950.KS",
+   "225530.KS"
+  ],
+  "result": {
+   "005935.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 164700.0,
+    "vol": 1775006.0
+   },
+   "005930.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 201000.0,
+    "vol": 8365824.0
+   },
+   "000660.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 1353000.0,
+    "vol": 1887318.0
+   },
+   "077360.KS": {
+    "err": "index -1 is out of bounds for axis 0 with size 0"
+   },
+   "104700.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 11380.0,
+    "vol": 4988.0
+   },
+   "403550.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 9690.0,
+    "vol": 4985.0
+   },
+   "006090.KS": {
+    "bars": 245,
+    "last": "2026-12-03",
+    "close": 8040.0,
+    "vol": 206.0
+   },
+   "029480.KS": {
+    "err": "index -1 is out of bounds for axis 0 with size 0"
+   },
+   "014950.KS": {
+    "err": "index -1 is out of bounds for axis 0 with size 0"
+   },
+   "225530.KS": {
+    "bars": 244,
+    "last": "2026-12-02",
+    "close": 2110.0,
+    "vol": 27291.0
+   }
+  },
+  "tv_close": {
+   "005935": 164900,
+   "005930": 201000,
+   "000660": 1352000,
+   "077360": 8830,
+   "104700": 11380,
+   "403550": 9690,
+   "006090": 8040,
+   "029480": 1355,
+   "014950": 7690,
+   "225530": 2135
+  }
+ },
+ "pykrx": {
+  "rows": 0,
+  "cols": [],
+  "tail": {}
+ },
+ "naver": {
+  "status": 200,
+  "len": 88623,
+  "has_table": false
+ }
+}
