@@ -1,0 +1,66 @@
+name: 자동 운영 (예약 없이 스스로 이어서 실행)
+
+# GitHub 예약 실행이 이 저장소에서 돌지 않아 만든 장치입니다.
+# 한 번 시작하면 약 5시간 동안 '지금 할 일'(실시간/정밀 스캔/주간 검증)을 스스로 판단해 실행하고,
+# 끝나기 직전에 다음 실행을 직접 시작시켜 계속 이어집니다.
+# 멈추려면 Actions 탭에서 이 실행을 Cancel 하면 됩니다. 다시 켜려면 Run workflow.
+on:
+  workflow_dispatch: {}
+  push:
+    paths: ["run/keeper.txt"]
+
+permissions:
+  contents: write
+  actions: write        # 다음 실행을 스스로 시작시키는 데 필요
+
+concurrency:
+  group: keeper
+  cancel-in-progress: false
+
+jobs:
+  keeper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 할 일을 판단하며 약 5시간 실행
+        env:
+          SEC_CONTACT: ${{ vars.SEC_CONTACT }}
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          start=$(date +%s)
+          while [ $(( $(date +%s) - start )) -lt 18000 ]; do
+            git pull --rebase -X theirs || { git rebase --abort 2>/dev/null || true; }
+            python scanner/scan.py --mode tick || true
+            git add docs/data
+            if ! git diff --cached --quiet; then
+              git commit -m "auto $(date -u +%Y-%m-%dT%H:%M)"
+              for k in 1 2 3 4; do
+                git pull --rebase -X theirs && git push && break
+                git rebase --abort 2>/dev/null || true
+                sleep 5
+              done
+            fi
+            sleep "$(cat /tmp/keeper_sleep 2>/dev/null || echo 300)"
+          done
+      - name: 다음 실행 시작시키기
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for k in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keeper.yml/dispatches" \
+              -d '{"ref":"main"}')
+            echo "dispatch -> $code"
+            [ "$code" = "204" ] && exit 0
+            sleep 20
+          done
+          exit 1

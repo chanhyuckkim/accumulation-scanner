@@ -1808,6 +1808,61 @@ def run_market():
 
 
 # --------------------------------------------------------------------------
+# 자체 일정 관리 (--mode tick)
+#   GitHub 예약 실행이 돌지 않아서, 계속 켜져 있는 실행 하나가 몇 분마다 이 함수를 불러
+#   '지금 할 일'을 스스로 판단한다. 다음에 몇 초 쉴지는 /tmp/keeper_sleep 에 적는다.
+#     · 미국 장중(평일 9:35~16:05 뉴욕)  : 실시간 스캔, 9분 간격
+#     · 장 마감 후(평일 16:15 뉴욕 ~ 다음 개장 전): 그날의 정밀 스캔 + 장기투자·업종, 하루 1번
+#     · 토요일                            : 급등 연구(모델 재학습) + 매집 점수 검증, 주 1번
+# --------------------------------------------------------------------------
+def run_tick(now=None):
+    import traceback
+    now = now or datetime.now(ET)
+    st = read_json("keeper_state.json") or {}
+    hm, wd, today = now.hour * 100 + now.minute, now.weekday(), now.strftime("%Y-%m-%d")
+    week = now.strftime("%G-%V")
+    sleep_s, did = 300, None
+    # 정밀 스캔 대상일: 장 마감 후면 오늘, 다음 날 개장 전이면 어제 (놓친 날을 따라잡기 위함). 주말 장은 없음.
+    due = now if hm >= 1615 else (now - timedelta(days=1) if hm < 930 else None)
+    due_day = due.strftime("%Y-%m-%d") if due is not None and due.weekday() < 5 else None
+
+    def attempt(key, mark, jobs):
+        """실패하면 3번까지만 다시 시도하고, 그래도 안 되면 그 회차는 넘긴다."""
+        tries = st.get(key + "_tries", {})
+        n = tries.get(mark, 0) if isinstance(tries, dict) else 0
+        ok = True
+        for name, fn in jobs:
+            try:
+                fn()
+            except Exception:
+                ok = False
+                log(f"{name} 실패:\n{traceback.format_exc()[-600:]}")
+        if ok or n + 1 >= 3:
+            st[key] = mark
+            st[key + "_ok"] = ok
+        st[key + "_tries"] = {mark: n + 1}
+        st[key + "_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    if wd < 5 and 935 <= hm < 1605:
+        try:
+            run_live()
+        except Exception:
+            log(f"실시간 실패:\n{traceback.format_exc()[-600:]}")
+        did, sleep_s = "live", 540
+    elif due_day and st.get("daily") != due_day:
+        attempt("daily", due_day, [("정밀 스캔", run), ("장기투자·업종", run_market)])
+        did, sleep_s = "daily", 60
+    elif wd == 5 and st.get("weekly") != week:
+        attempt("weekly", week, [("급등 연구", run_research), ("매집 점수 검증", run_backtest)])
+        did, sleep_s = "weekly", 60
+    if did and did != "live":
+        (DATA_DIR / "keeper_state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    Path("/tmp/keeper_sleep").write_text(str(sleep_s))
+    log(f"tick: 뉴욕 {now:%a %H:%M} · 한 일: {did or '없음'} · {sleep_s}초 쉼")
+    return did, sleep_s
+
+
+# --------------------------------------------------------------------------
 # 데모/테스트용 가짜 데이터
 # --------------------------------------------------------------------------
 def synth(kind, seed, n=250):
@@ -1889,7 +1944,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     a = ap.parse_args()
     try:
@@ -1910,6 +1965,8 @@ if __name__ == "__main__":
                 log(traceback.format_exc())
         elif a.mode == "market":
             run_market()
+        elif a.mode == "tick":
+            run_tick()
         else:
             run()
     except Exception as e:
