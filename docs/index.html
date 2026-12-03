@@ -611,10 +611,14 @@ function drawChart(it, sel){
 
   if (ov.st){                                   // 매수/매도 꼬리표
     c.save(); c.font = "600 11px Pretendard, system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    const placed = [];                             // 신호가 붙어 나오면 꼬리표가 겹치지 않게 위아래로 비켜 놓는다
     for (let k=Math.max(from,1); k<N; k++){
       if (!S.sd[k] || !S.sd[k-1] || S.sd[k] === S.sd[k-1]) continue;
       const buy = S.sd[k] === 1, w = 30, h = 18, x = Math.min(Math.max(X(k), padL + w/2), W - padR - w/2);
       let y = buy ? yP(B.l[k]) + 15 : yP(B.h[k]) - 15; y = Math.min(Math.max(y, P.top + h/2), P.top + P.h - h/2);
+      for (let t=0; t<4 && placed.some(q => Math.abs(q.x-x) < w+2 && Math.abs(q.y-y) < h+2); t++)
+        y = Math.min(Math.max(y + (buy ? h+4 : -(h+4)), P.top + h/2), P.top + P.h - h/2);
+      placed.push({x, y});
       c.fillStyle = buy ? UP : DOWN; c.beginPath(); c.roundRect ? c.roundRect(x-w/2, y-h/2, w, h, 6) : c.rect(x-w/2, y-h/2, w, h); c.fill();
       c.beginPath(); if (buy){ c.moveTo(X(k), y-h/2-4); c.lineTo(X(k)-4, y-h/2); c.lineTo(X(k)+4, y-h/2); } else { c.moveTo(X(k), y+h/2+4); c.lineTo(X(k)-4, y+h/2); c.lineTo(X(k)+4, y+h/2); } c.fill();
       c.fillStyle = "#fff"; c.fillText(buy ? "매수" : "매도", x, y+0.5); }
