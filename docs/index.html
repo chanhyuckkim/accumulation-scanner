@@ -305,7 +305,7 @@ function renderList(){
   $$("[data-min]").forEach(b => b.onclick = () => { state.minScore = +b.dataset.min; renderList(); });
   $$("[data-minpre]").forEach(b => b.onclick = () => { state.minPre = +b.dataset.minpre; renderList(); });
   $$("[data-sort]").forEach(b => b.onclick = () => { state.sort = b.dataset.sort; renderList(); });
-  $$(".card").forEach(b => b.onclick = () => openDetail(b.dataset.t));
+  $$(".card[data-t]").forEach(b => b.onclick = () => openDetail(b.dataset.t));
   if ($("#strip")) $("#strip").onclick = () => setTab("hist");
 }
 

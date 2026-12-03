@@ -432,7 +432,7 @@ def accumulation_score(d: pd.DataFrame):
     if ret20 > 0.35 or day_chg > 0.12:
         score *= 0.6
         flags.append("already_moved")
-        cautions.append(f"이미 많이 오름 (20일 {ret20 * 100:+.0f}%)")
+        cautions.append(f"이미 많이 오름 (20일 {ret20 * 100:+.0f}%)" if ret20 > 0.35 else f"오늘 크게 오름 ({day_chg * 100:+.0f}%)")
     # 20일 고점까지 남은 거리 (돌파 직전인지 참고용)
     high20 = h[-20:].max()
     to_high = high20 / c[-1] - 1
