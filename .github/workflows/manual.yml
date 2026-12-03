@@ -1,0 +1,46 @@
+name: 수동 실행 (미국·국내)
+
+# run/manual.txt 첫 줄에 "시장:작업"을 띄어 써서 적으면 차례로 실행합니다. 예: "us:trend kr:trend kr:daily"
+on:
+  workflow_dispatch: {}
+  push:
+    paths: ["run/manual.txt"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: manual
+  cancel-in-progress: false
+
+jobs:
+  manual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 실행
+        env:
+          SEC_CONTACT: ${{ vars.SEC_CONTACT }}
+        run: |
+          git config user.name "scanner-bot"
+          git config user.email "scanner-bot@users.noreply.github.com"
+          for job in $(head -n 1 run/manual.txt); do
+            mk="${job%%:*}"; mode="${job##*:}"
+            echo "== $mk $mode =="
+            python scanner/scan.py --market "$mk" --mode "$mode" || true
+            git add docs/data
+            if ! git diff --cached --quiet; then
+              git commit -m "manual-$mk-$mode $(date -u +%Y-%m-%dT%H:%M)"
+              for i in 1 2 3 4 5 6; do
+                git pull --rebase -X theirs && git push && break
+                git rebase --abort 2>/dev/null || true
+                sleep $((RANDOM % 8 + 3))
+              done
+            fi
+          done

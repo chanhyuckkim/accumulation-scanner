@@ -193,7 +193,7 @@ td small{color:var(--dim);font-size:12px}
 "use strict";
 const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const state = {data:null, hist:[], live:null, bt:null, rs:null, lt:null, sx:null, tab:"list", sort:"pre", minPre:90, minScore:50, q:"", range:60, sub:"obv",
-               ov:{ma5:false, ma20:true, ma60:false, ma120:false, bb:false, avwap:true, vp:false}, open:null};
+               ov:{st:true, ma5:false, ma20:true, ma60:false, ma120:false, bb:false, avwap:false, vp:false}, open:null};
 const esc = s => String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let MKT = "us"; try { MKT = localStorage.getItem("accum-mk") === "kr" ? "kr" : "us"; } catch(e){}
 const KR = () => MKT === "kr";
@@ -314,6 +314,21 @@ function renderList(){
   if ($("#strip")) $("#strip").onclick = () => setTab("hist");
 }
 
+function stBox(it){
+  const S = series(it), X = S.stStat; if (!X.dir) return "";
+  const buy = X.dir === 1, col = buy ? "var(--up)" : "var(--down)", dist = X.line ? (X.line/S.B.c[S.N-1]-1)*100 : null;
+  return `<div class="box"><h3>매수·매도 신호 <span>추세선 기준</span></h3>
+    <div style="font-size:22px;font-weight:700;letter-spacing:-.03em;color:${col}">${buy ? "매수 신호 유지 중" : "매도 신호 이후"}</div>
+    <div class="cap" style="margin:2px 0 16px">${X.since}거래일째 · 추세선 ${px(X.line)} (${pct(dist,1)})${buy ? " · 종가가 이 아래로 내려가면 매도 신호" : " · 종가가 이 위로 올라가면 매수 신호"}</div>
+    ${X.done || X.open ? `<div class="tiles">
+      <div class="tile"><b>${X.done}번</b><span>지난 신호 매매</span><em>${X.open ? "지금 1번 진행 중" : "진행 중 없음"}</em></div>
+      <div class="tile"><b>${X.done ? Math.round(X.wins/X.done*100)+"%" : "-"}</b><span>이긴 비율</span><em>${X.done ? `최고 ${pct(X.best*100,0)} · 최악 ${pct(X.worst*100,0)}` : ""}</em></div>
+      <div class="tile"><b class="${cls(X.comp)}">${pct(X.comp*100,0)}</b><span>신호대로 했으면</span><em>그냥 들고 있었으면 ${pct(X.hold*100,0)}</em></div></div>
+      ${X.open ? `<div class="cap">진행 중인 매매: ${S.B.t[X.open.b].slice(5).replace("-","/")} 매수 신호 이후 <b class="${cls(X.open.r)}">${pct(X.open.r*100,1)}</b></div>` : ""}
+      <div class="cap">이 종목의 최근 ${X.days}거래일 · 매수 신호 날 종가에 사서 매도 신호 날 종가에 판 경우 · 수수료 제외 · 지난 결과일 뿐이에요</div>`
+    : `<div class="cap" style="margin:0">최근 기간에 신호가 없었어요</div>`}</div>`;
+}
+
 /* ---------- 목록 밖 종목 (검색) ---------- */
 const liteItem = e => ({ticker:e.t, name:e.n, ysym:e.y, exchange:e.x, price:e.p, market_cap:e.cap, flags:[], metrics:{day_chg:e.c}, pre:{pct:e.pct, grade:e.g, recent_jump:e.rj, drivers:e.dr||[]}});
 function openLite(t){
@@ -393,7 +408,7 @@ function openDetail(t){
   state.open = t; const vd = verdict(it), AN = state.rs && state.rs.events && state.rs.events.anatomy;
   const m = it.metrics, T = it.tech, V = T.vals, sc = it.sec, q = quote(t), G = gradeOf(it), Mo = M(), p = q ? q.price : it.price;
   const HO = it.holders && !(it.holders.insider===0 && it.holders.inst===0) ? it.holders : null;
-  const lad = [["20일 고점", V.high20],["20일선", V.ma20],["평균단가", V.avwap20],["매물대", V.poc],["60일선", V.ma60]].filter(x => x[1]).map(([n,v]) => ({n, v}))
+  const lad = [["추세선", series(it).stStat.line],["20일 고점", V.high20],["20일선", V.ma20],["평균단가", V.avwap20],["매물대", V.poc],["60일선", V.ma60]].filter(x => x[1]).map(([n,v]) => ({n, v}))
     .concat([{n:"현재가", v:p, now:1}]).sort((a,b) => b.v - a.v);
   const exg = Mo && Mo.exit_rules && it.pre ? (Mo.exit_rules.find(x => (it.pre.pct>=98) === x.group.includes("98")) || Mo.exit_rules[Mo.exit_rules.length-1]) : null;
   $("#detail").innerHTML = `
@@ -418,12 +433,13 @@ function openDetail(t){
       <div class="tile"><b style="color:${q.ignite?"var(--up)":"inherit"}">${q.pace.toFixed(1)}배</b><span>거래 속도</span></div></div></div>` : ""}
     <div class="box">
       <div class="seg">${[30,60,120].map(r => `<button data-r="${r}" class="${state.range===r?"on":""}">${r}일</button>`).join("")}</div>
-      <div class="toggles">${[["ma20","20일선","--ma"],["avwap","평균단가","--avwap"],["ma5","5일선","--ma5"],["ma60","60일선","--ma60"],["ma120","120일선","--ma120"],["bb","볼린저","--dim"],["vp","매물대","--mute-bar"]]
+      <div class="toggles">${[["st","매수/매도","--up"],["ma20","20일선","--ma"],["avwap","평균단가","--avwap"],["ma5","5일선","--ma5"],["ma60","60일선","--ma60"],["ma120","120일선","--ma120"],["bb","볼린저","--dim"],["vp","매물대","--mute-bar"]]
         .map(([k,l,c]) => `<button class="tg ${state.ov[k]?"on":""}" data-ov="${k}"><i style="${state.ov[k]?`background:var(${c})`:""}" data-c="${c}"></i>${l}</button>`).join("")}</div>
       <div class="readout num" id="ro"></div>
       <div class="chartwrap"><canvas id="chart"></canvas></div>
       <div class="seg" style="margin-top:10px;border-bottom:0">${[["obv","OBV"],["rsi","RSI"],["macd","MACD"]].map(([k,l]) => `<button data-sub="${k}" class="${state.sub===k?"on":""}">${l}</button>`).join("")}</div>
     </div>
+    ${stBox(it)}
     ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.slice(0,6).map(r => `<div class="li g"><i>✓</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.slice(0,6).map(r => `<div class="li w"><i>!</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     <div class="box"><h3>차트 상태 <span>${T.timing} / ${T.timing_max}</span></h3>
@@ -504,7 +520,29 @@ function series(it){
     else { au = (au*13+u)/14; ad = (ad*13+dn)/14; rsi[i] = ad===0 ? 100 : 100-100/(1+au/ad); } }
   const e12 = ema(C,12), e26 = ema(C,26), macd = C.map((_,i) => i<26 ? null : e12[i]-e26[i]);
   const sigRaw = ema(macd.slice(26), 9), sig = macd.map((_,i) => i<34 ? null : sigRaw[i-26]);
-  const S = {B, N, obv, vma, ma5:sma(5), ma20, ma60:sma(60), ma120:sma(120), bbU, bbL, rsi, macd, sig};
+  // 추세선: 하루 변동폭(ATR, 10일)의 3배만큼 떨어진 가격을 따라가는 선. 종가가 선을 뚫으면 방향이 바뀌고 그때가 매수/매도 신호.
+  const st = new Array(N).fill(null), sd = new Array(N).fill(0);
+  { const P = 10, MX = 3; let atr = 0, fu = 0, fl = 0, dir = 1;
+    for (let i=1;i<N;i++){
+      const tr = Math.max(B.h[i]-B.l[i], Math.abs(B.h[i]-C[i-1]), Math.abs(B.l[i]-C[i-1]));
+      if (i <= P){ atr += tr/P; if (i < P) continue; } else atr = (atr*(P-1) + tr)/P;
+      const mid = (B.h[i]+B.l[i])/2, bu = mid + MX*atr, bl = mid - MX*atr;
+      if (i === P){ fu = bu; fl = bl; dir = C[i] >= mid ? 1 : -1; }
+      else { const pfu = fu, pfl = fl;
+        fu = (bu < pfu || C[i-1] > pfu) ? bu : pfu; fl = (bl > pfl || C[i-1] < pfl) ? bl : pfl;
+        if (dir === -1 && C[i] > fu) dir = 1; else if (dir === 1 && C[i] < fl) dir = -1; }
+      st[i] = dir === 1 ? fl : fu; sd[i] = dir; } }
+  const trades = []; let open = null;
+  for (let i=1;i<N;i++){ if (!sd[i] || !sd[i-1] || sd[i] === sd[i-1]) continue;
+    if (sd[i] === 1) open = {b:i}; else if (open){ trades.push({b:open.b, s:i, r:C[i]/C[open.b]-1}); open = null; } }
+  const done = trades.length, wins = trades.filter(t => t.r > 0).length;
+  const comp = trades.reduce((a,t) => a*(1+t.r), 1) * (open ? C[N-1]/C[open.b] : 1) - 1;
+  const firstB = trades.length ? trades[0].b : open ? open.b : null;
+  let since = 0; for (let i=N-1; i>0 && sd[i]===sd[N-1]; i--) since++;
+  const stStat = {done, wins, comp, hold: firstB!=null ? C[N-1]/C[firstB]-1 : null, open: open ? {b:open.b, r:C[N-1]/C[open.b]-1} : null,
+                  dir: sd[N-1], since, line: st[N-1], days: firstB!=null ? N-1-firstB : 0,
+                  best: trades.length ? Math.max(...trades.map(t => t.r)) : null, worst: trades.length ? Math.min(...trades.map(t => t.r)) : null};
+  const S = {B, N, obv, vma, ma5:sma(5), ma20, ma60:sma(60), ma120:sma(120), bbU, bbL, rsi, macd, sig, st, sd, stStat};
   seriesCache.set(it, S); return S;
 }
 function drawChart(it, sel){
@@ -560,10 +598,27 @@ function drawChart(it, sel){
   if (ov.ma60) line(S.ma60, yP, cssv("--ma60"), 1.4);
   if (ov.ma20) line(S.ma20, yP, cssv("--ma"), 1.7);
   if (ov.ma5) line(S.ma5, yP, cssv("--ma5"), 1.2);
+  if (ov.st){                                   // 추세선: 상승이면 빨강(가격 아래), 하락이면 파랑(가격 위)
+    c.lineWidth = 1.8;
+    for (let k=Math.max(from+1,1); k<N; k++){
+      if (S.st[k]==null || S.st[k-1]==null || S.sd[k] !== S.sd[k-1]) continue;
+      const xm = X(k) - cw/2; c.strokeStyle = S.sd[k] === 1 ? UP : DOWN; c.beginPath();
+      c.moveTo(X(k-1), yP(S.st[k-1])); c.lineTo(xm, yP(S.st[k-1])); c.lineTo(xm, yP(S.st[k])); c.lineTo(X(k), yP(S.st[k])); c.stroke(); }
+    c.lineWidth = 1; }
   if (ov.avwap && n >= 20){ const y = yP(it.tech.vals.avwap20); c.strokeStyle = cssv("--avwap"); c.lineWidth = 1.3; c.setLineDash([5,4]);
     c.beginPath(); c.moveTo(X(N-20)-cw/2, y); c.lineTo(W-padR, y); c.stroke(); c.setLineDash([]); c.lineWidth = 1; }
   c.restore();
 
+  if (ov.st){                                   // 매수/매도 꼬리표
+    c.save(); c.font = "600 11px Pretendard, system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    for (let k=Math.max(from,1); k<N; k++){
+      if (!S.sd[k] || !S.sd[k-1] || S.sd[k] === S.sd[k-1]) continue;
+      const buy = S.sd[k] === 1, w = 30, h = 18, x = Math.min(Math.max(X(k), padL + w/2), W - padR - w/2);
+      let y = buy ? yP(B.l[k]) + 15 : yP(B.h[k]) - 15; y = Math.min(Math.max(y, P.top + h/2), P.top + P.h - h/2);
+      c.fillStyle = buy ? UP : DOWN; c.beginPath(); c.roundRect ? c.roundRect(x-w/2, y-h/2, w, h, 6) : c.rect(x-w/2, y-h/2, w, h); c.fill();
+      c.beginPath(); if (buy){ c.moveTo(X(k), y-h/2-4); c.lineTo(X(k)-4, y-h/2); c.lineTo(X(k)+4, y-h/2); } else { c.moveTo(X(k), y+h/2+4); c.lineTo(X(k)-4, y+h/2); c.lineTo(X(k)+4, y+h/2); } c.fill();
+      c.fillStyle = "#fff"; c.fillText(buy ? "매수" : "매도", x, y+0.5); }
+    c.restore(); }
   // --- 거래량
   let vmax=0; for (let i=from;i<N;i++) vmax=Math.max(vmax,B.v[i]);
   const yV = v => V.top + (1-v/vmax)*V.h;
@@ -608,7 +663,7 @@ function drawChart(it, sel){
   const chg = i>0 ? (B.c[i]/B.c[i-1]-1)*100 : 0, rv = S.vma[i] ? B.v[i]/S.vma[i] : null;
   const subTxt = state.sub==="rsi" ? (S.rsi[i]!=null?`RSI <b>${S.rsi[i].toFixed(0)}</b>`:"") : state.sub==="macd" ? (S.sig[i]!=null?`MACD <b>${S.macd[i].toFixed(3)}</b> / 시그널 ${S.sig[i].toFixed(3)}`:"") : "";
   $("#ro").innerHTML = `<b>${B.t[i]}</b> · 시 ${px(B.o[i])} 고 ${px(B.h[i])} 저 ${px(B.l[i])} 종 <b>${px(B.c[i])}</b> <span class="${cls(chg)}">${pct(chg,2)}</span><br>`
-    + `거래량 <b>${big(B.v[i])}</b>${rv?` (20일 평균의 <b>${rv.toFixed(1)}배</b>)`:""}${S.ma20[i]!=null?` · 20일선 ${px(S.ma20[i])}`:""}${subTxt?" · "+subTxt:""}`
+    + `거래량 <b>${big(B.v[i])}</b>${rv?` (20일 평균의 <b>${rv.toFixed(1)}배</b>)`:""}${ov.st && S.st[i]!=null?` · 추세선 <b style="color:${S.sd[i]===1?UP:DOWN}">${px(S.st[i])}</b>`:(S.ma20[i]!=null?` · 20일선 ${px(S.ma20[i])}`:"")}${subTxt?" · "+subTxt:""}`
     ;
 }
 function bindChart(it){
@@ -730,7 +785,7 @@ function renderHist(){
 function renderHelp(){
   const T = [["급등 신호","급등 직전 차트와 닮은 정도. 강함 = 상위 2%"],["한 방 노려볼 자리","신호 강함 + 지금 거래 3배 이상 + 증자 공시 없음"],["피할 자리","증자 공시가 있음"],["이미 급등 중","오늘 +15% 이상이거나 최근 5일 안에 급등"],["보통 손익","같은 신호 100번 중 50번째 결과"],["크게 빠짐","사고 나서 −15% 넘게 내려간 비율"],
     ["조용한 매수세","거래는 늘었는데 주가는 조용한 정도"],["20일선","최근 20일 평균 가격"],["평균단가","최근 20일간 거래된 평균 가격"],["매물대","거래가 가장 많았던 가격"],
-    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],["유통 주식","시장에서 실제로 사고팔 수 있는 주식. 적을수록 크게 움직임"],["내부자 보유","임원·대주주가 가진 비율"],
+    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],["매수·매도 신호","추세선(하루 변동폭의 3배 거리)을 종가가 뚫을 때 나오는 신호. 지난 결과는 종목마다 달라요"],["유통 주식","시장에서 실제로 사고팔 수 있는 주식. 적을수록 크게 움직임"],["내부자 보유","임원·대주주가 가진 비율"],
     ["거래 속도","지금 시각 기준 평소의 몇 배로 거래되는지"],["PBR · PER","회사 재산·이익에 비해 주가가 비싼 정도. 낮을수록 쌈"],["ROE","자기 돈으로 얼마나 벌었는지. 높을수록 좋음"]];
   $("#main").innerHTML = `<div class="box"><h3>용어</h3>${T.map(([a,b]) => `<div class="li"><span><b>${a}</b><br><span style="color:var(--sub);font-size:13px">${b}</span></span></div>`).join("")}</div>
     <div class="foot">과거 통계예요 · 투자 판단은 본인 몫</div>`;

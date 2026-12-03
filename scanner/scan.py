@@ -123,7 +123,7 @@ MARKETS = {
     "kr": {
         "key": "kr", "us": False, "tv": "korea", "lang": "ko", "dir": "kr", "tz": "Asia/Seoul",
         "exchanges": None, "open": (9, 0), "close_buf": (15, 50),
-        "live_win": (905, 1535), "due_after": 1545, "open_hm": 900,
+        "live_win": (905, 1535), "due_after": 1600, "open_hm": 900,
         "penny": 1000, "penny_text": "1,000원 미만 (동전주)", "low_dv": 500_000_000,
         "p2": 2000, "p2_label": "2,000원", "p5": 5000, "p5_label": "5,000원", "dv1m": 1_000_000_000, "sector_min_cap": 100_000_000_000,
         "spac": r"스팩|기업인수목적", "exclude": r"우선주|\d우$|우B$|우\(|\(전환\)|리츠$|투자회사$",
@@ -2000,6 +2000,80 @@ def run_market():
 
 
 # --------------------------------------------------------------------------
+# 추세선(슈퍼트렌드) 매수/매도 신호의 전체 성적 (--mode trend)
+#   앱 차트의 '매수/매도' 표시와 같은 계산을 무작위 종목 2년치에 적용해, 신호대로 매매했을 때와
+#   그냥 들고 있었을 때를 비교한다. 광고에 나오는 '잘 맞은 장면'이 아니라 전체 평균을 보기 위함.
+# --------------------------------------------------------------------------
+def supertrend(h, l, c, P=10, MX=3.0):
+    n = len(c); st = [None] * n; sd = [0] * n; atr = fu = fl = 0.0; d = 1
+    for i in range(1, n):
+        tr = max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1]))
+        if i <= P:
+            atr += tr / P
+            if i < P:
+                continue
+        else:
+            atr = (atr * (P - 1) + tr) / P
+        mid = (h[i] + l[i]) / 2; bu, bl = mid + MX * atr, mid - MX * atr
+        if i == P:
+            fu, fl, d = bu, bl, (1 if c[i] >= mid else -1)
+        else:
+            fu = bu if (bu < fu or c[i - 1] > fu) else fu
+            fl = bl if (bl > fl or c[i - 1] < fl) else fl
+            if d == -1 and c[i] > fu: d = 1
+            elif d == 1 and c[i] < fl: d = -1
+        st[i] = fl if d == 1 else fu; sd[i] = d
+    return st, sd
+
+
+def run_trend():
+    rows = [r for r in stage1_universe()
+            if r.get("name") and "/" not in r["name"] and not is_spac(r)
+            and (r.get("average_volume_10d_calc") or 0) * (r.get("close") or 0) >= CONFIG["min_dollar_volume"]]
+    random.Random(7).shuffle(rows)
+    bars = fetch_bars([r["name"] for r in rows[:500]], period="2y")
+    FEE = 0.002 if MK["us"] else 0.0025           # 한 번 사고팔 때 드는 비용 가정 (수수료+세금+호가 차이 일부)
+    out = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "tickers": len(bars), "fee": FEE, "variants": []}
+    for P, MX, label in ((10, 3.0, "기본 (앱 차트와 같음)"), (10, 2.0, "더 민감하게"), (20, 4.0, "더 둔하게")):
+        trades, strat, hold, beat = [], [], [], 0
+        for t, d in bars.items():
+            h, l, c = (d[k].to_numpy(dtype=float) for k in ["High", "Low", "Close"])
+            if len(c) < 120:
+                continue
+            _, sd = supertrend(h, l, c, P, MX)
+            eq, opn, mine = 1.0, None, []
+            first = next((i for i in range(1, len(c)) if sd[i] == 1 and sd[i - 1] == -1), None)
+            for i in range(1, len(c)):
+                if not sd[i] or not sd[i - 1] or sd[i] == sd[i - 1]:
+                    continue
+                if sd[i] == 1:
+                    opn = i
+                elif opn is not None:
+                    r = c[i] / c[opn] - 1 - FEE
+                    mine.append(r); eq *= 1 + r; opn = None
+            if opn is not None:
+                r = c[-1] / c[opn] - 1 - FEE
+                mine.append(r); eq *= 1 + r
+            if first is None:
+                continue
+            trades += mine
+            strat.append(eq - 1); hold.append(c[-1] / c[first] - 1)
+            beat += (eq - 1) > (c[-1] / c[first] - 1)
+        if not trades:
+            continue
+        tr_ = np.array(trades)
+        out["variants"].append({
+            "label": label, "period": P, "mult": MX, "stocks": len(strat), "trades": int(len(tr_)),
+            "win": round(float((tr_ > 0).mean() * 100)), "avg": round(float(tr_.mean() * 100), 1),
+            "median": round(float(np.median(tr_) * 100), 1), "big_win": round(float((tr_ >= 0.3).mean() * 100), 1),
+            "big_loss": round(float((tr_ <= -0.15).mean() * 100), 1),
+            "strat_median": round(float(np.median(strat) * 100), 1), "hold_median": round(float(np.median(hold) * 100), 1),
+            "beat_hold": round(beat / len(strat) * 100)})
+    (DATA_DIR / "trend.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    log(json.dumps(out, ensure_ascii=False, indent=1))
+
+
+# --------------------------------------------------------------------------
 # 자체 일정 관리 (--mode tick)
 #   GitHub 예약 실행이 돌지 않아서, 계속 켜져 있는 실행 하나가 몇 분마다 이 함수를 불러
 #   '지금 할 일'을 스스로 판단한다. 다음에 몇 초 쉴지는 /tmp/keeper_sleep 에 적는다.
@@ -2048,10 +2122,25 @@ def run_tick(now=None):
         else:
             sleep_s = max(30, int(540 - (time.time() - last)))
     elif due_day and st.get("daily") != due_day:
-        attempt("daily", due_day, [("정밀 스캔", run), ("장기투자·업종", run_market)])
-        did, sleep_s = "daily", 60
+        tries = st.get("daily_tries", {}).get(due_day, 0) if isinstance(st.get("daily_tries"), dict) else 0
+        if tries == 0 or time.time() - float(st.get("daily_try_ts", 0)) >= 1800:
+            ok = True
+            for name, fn in (("정밀 스캔", run), ("장기투자·업종", run_market)):
+                try:
+                    fn()
+                except Exception:
+                    ok = False
+                    log(f"{name} 실패:\n{traceback.format_exc()[-600:]}")
+            fresh = (read_json("latest.json") or {}).get("scan_date") == due_day
+            tries += 1
+            st["daily_tries"], st["daily_try_ts"] = {due_day: tries}, time.time()
+            if (ok and fresh) or tries >= 8:
+                st["daily"], st["daily_ok"] = due_day, bool(ok and fresh)
+            if not fresh:
+                log(f"정밀 스캔 날짜가 아직 {due_day}가 아님 (시세 반영 전) - 30분 뒤 다시 시도 ({tries}/8)")
+            did, sleep_s = "daily", 60
     elif wd == 5 and st.get("weekly") != week:
-        attempt("weekly", week, [("급등 연구", run_research), ("매집 점수 검증", run_backtest)])
+        attempt("weekly", week, [("급등 연구", run_research), ("매집 점수 검증", run_backtest), ("추세선 성적", run_trend)])
         did, sleep_s = "weekly", 60
     if did and did != "live":
         (DATA_DIR / "keeper_state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
@@ -2142,7 +2231,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick", "trend"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     ap.add_argument("--market", choices=["us", "kr"], default="us", help="us 미국(기본) / kr 국내")
     a = ap.parse_args()
@@ -2165,6 +2254,8 @@ if __name__ == "__main__":
                 log(traceback.format_exc())
         elif a.mode == "market":
             run_market()
+        elif a.mode == "trend":
+            run_trend()
         elif a.mode == "tick":
             run_tick()
             # 국내 일정이 생기기 전에 시작된 자동 운영 실행은 미국만 부른다. 그 경우 여기서 국내도 같이 돌린다.
