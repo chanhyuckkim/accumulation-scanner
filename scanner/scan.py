@@ -989,6 +989,29 @@ def run():
             if pr:
                 scored.append((t, row, pr))
         log(f"[전조] 소형주 {len(scored)}개에 급등 전조 점수 계산")
+        # 검색용 색인: 목록에 안 뜬 종목도 앱에서 찾아볼 수 있게, 전 종목의 요약을 가볍게 저장 (차트 봉은 빼고 종가 60개만)
+        index = []
+        for t, row, pr in scored:
+            try:
+                d = bars[t]
+                sc_ = accumulation_score(d)
+                te_ = technicals(d)
+                c_ = d["Close"].to_numpy(dtype=float)
+                index.append({
+                    "t": t, "n": row.get("description") or "", "y": yahoo_symbol(t), "x": row.get("exchange"),
+                    "p": round(float(c_[-1]), 4), "c": sc_["metrics"]["day_chg"], "cap": row.get("market_cap_basic"),
+                    "pct": pr["pct"], "g": pr["grade"], "rj": pr["recent_jump"], "dr": pr["drivers"][:3],
+                    "tm": te_["timing"], "al": te_["vals"]["alignment"], "rsi": te_["vals"]["rsi"], "v20": te_["vals"]["vs_ma20"],
+                    "hi": te_["vals"]["to_high20"], "vr": sc_["metrics"]["vol_ratio"], "r20": sc_["metrics"]["ret20"],
+                    "atr": te_["vals"]["atr_pct"], "ok": [x["key"] for x in te_["checks"] if x["ok"]],
+                    "good": sc_["reasons"][:3], "bad": (sc_["cautions"] + te_["cautions"])[:3],
+                    "cl": [float(f"{x:.4g}") for x in c_[-60:]],
+                })
+            except Exception:
+                continue
+        (DATA_DIR / "index.json").write_text(json.dumps({"scan_date": scan_date, "items": index}, ensure_ascii=False,
+                                                        separators=(",", ":")), encoding="utf-8")
+        log(f"[검색] 색인 {len(index)}개 저장")
         for t, row, pr in scored:
             if t in have:
                 have[t]["pre"] = pr
