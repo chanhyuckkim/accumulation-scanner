@@ -104,6 +104,86 @@ CONFIG = {
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "docs" / "data"
 TV_URL = "https://scanner.tradingview.com/america/scan"
+
+# --------------------------------------------------------------------------
+# 시장별 설정: --market us (기본) / --market kr
+#   같은 계산을 쓰되 거래소, 통화 단위, 장 시간, 저장 위치가 다르다.
+#   국내장은 SEC 공시·장외 거래 비중(FINRA)·IWM 비교가 없다.
+# --------------------------------------------------------------------------
+MARKETS = {
+    "us": {
+        "key": "us", "us": True, "tv": "america", "lang": "en", "dir": "", "tz": "America/New_York",
+        "exchanges": ["NASDAQ", "NYSE", "AMEX"], "open": (9, 30), "close_buf": (16, 20),
+        "live_win": (935, 1605), "due_after": 1615, "open_hm": 930,
+        "penny": 1.0, "penny_text": "1달러 미만 (상장폐지 위험 구간)", "low_dv": 500_000,
+        "p2": 2, "p2_label": "2달러", "p5": 5, "p5_label": "5달러", "dv1m": 1_000_000, "sector_min_cap": 300_000_000,
+        "spac": r"acquisition|\bSPAC\b|blank.?check|capital corp(oration)?\.? [IVX]+$", "exclude": None,
+        "config": {},
+    },
+    "kr": {
+        "key": "kr", "us": False, "tv": "korea", "lang": "ko", "dir": "kr", "tz": "Asia/Seoul",
+        "exchanges": None, "open": (9, 0), "close_buf": (15, 50),
+        "live_win": (905, 1535), "due_after": 1545, "open_hm": 900,
+        "penny": 1000, "penny_text": "1,000원 미만 (동전주)", "low_dv": 500_000_000,
+        "p2": 2000, "p2_label": "2,000원", "p5": 5000, "p5_label": "5,000원", "dv1m": 1_000_000_000, "sector_min_cap": 100_000_000_000,
+        "spac": r"스팩|기업인수목적", "exclude": r"우선주|\d우$|우B$|우\(|\(전환\)|리츠$|투자회사$",
+        "config": {
+            "min_market_cap": 20_000_000_000, "max_market_cap": 3_000_000_000_000,   # 200억 ~ 3조
+            "min_price": 500, "min_dollar_volume": 300_000_000,                       # 하루 거래대금 3억 이상
+            "live_min_dollar": 500_000_000,
+            "lt_cap_range": (200_000_000_000, 10_000_000_000_000),                    # 2천억 ~ 10조
+            "lt_min_dollar_volume": 1_000_000_000, "lt_min_price": 1000,
+        },
+    },
+}
+MK = MARKETS["us"]
+SUFFIX = {}        # 국내 종목의 야후 주소 꼬리표 (.KS 코스피 / .KQ 코스닥)
+
+
+def set_market(name):
+    global MK, DATA_DIR, TV_URL, ET, SUFFIX, SPAC_NAME, EXCL_NAME
+    MK = MARKETS[name]
+    CONFIG.update(MK["config"])
+    DATA_DIR = ROOT / "docs" / "data" / MK["dir"] if MK["dir"] else ROOT / "docs" / "data"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    TV_URL = f"https://scanner.tradingview.com/{MK['tv']}/scan"
+    ET = ZoneInfo(MK["tz"])
+    SPAC_NAME = re.compile(MK["spac"], re.I)
+    EXCL_NAME = re.compile(MK["exclude"]) if MK["exclude"] else None
+    SUFFIX = (read_json("suffix.json") or {}) if not MK["us"] else {}
+
+
+def ex_filter():
+    return [{"left": "exchange", "operation": "in_range", "right": MK["exchanges"]}] if MK["exchanges"] else []
+
+
+def money(v):
+    """금액 표시: 미국 $1,234 / 국내 12억 3,000만 식"""
+    if v is None:
+        return "-"
+    if MK["us"]:
+        return f"${v:,.2f}" if v < 100 else f"${v:,.0f}"
+    if v >= 1e12:
+        return f"{v / 1e12:.1f}조"
+    if v >= 1e8:
+        return f"{v / 1e8:,.0f}억"
+    if v >= 1e4:
+        return f"{v / 1e4:,.0f}만"
+    return f"{v:,.0f}원"
+
+
+def clean_rows(rows):
+    """국내: 이름 끝의 '보통주'를 떼고, 우선주 등은 뺀다."""
+    if MK["us"]:
+        return rows
+    out = []
+    for r in rows:
+        d = r.get("description") or ""
+        if EXCL_NAME and EXCL_NAME.search(d):
+            continue
+        r["description"] = re.sub(r"\s*보통주$", "", d)
+        out.append(r)
+    return out
 SEC_UA = f"accumulation-scanner ({os.environ.get('SEC_CONTACT') or 'contact-not-set@example.com'})"
 
 
@@ -130,13 +210,13 @@ TV_OPTIONAL = ["average_volume_60d_calc", "average_volume_90d_calc", "Perf.1M",
 
 def _tv_request(columns, extra_filters):
     payload = {
-        "markets": ["america"],
+        "markets": [MK["tv"]],
         "symbols": {"query": {"types": []}, "tickers": []},
-        "options": {"lang": "en"},
+        "options": {"lang": MK["lang"]},
         "columns": columns,
         "filter": [
             {"left": "type", "operation": "equal", "right": "stock"},
-            {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+            *ex_filter(),
             {"left": "market_cap_basic", "operation": "in_range",
              "right": [CONFIG["min_market_cap"], CONFIG["max_market_cap"]]},
             {"left": "close", "operation": "egreater", "right": CONFIG["min_price"]},
@@ -148,7 +228,7 @@ def _tv_request(columns, extra_filters):
     r = requests.post(TV_URL, json=payload, timeout=40,
                       headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
     r.raise_for_status()
-    return [dict(zip(columns, it["d"])) for it in r.json().get("data", [])]
+    return clean_rows([dict(zip(columns, it["d"])) for it in r.json().get("data", [])])
 
 
 def stage1_universe():
@@ -170,7 +250,8 @@ def stage1_universe():
     raise RuntimeError(f"TradingView 스크리너 요청 실패: {last_err}")
 
 
-SPAC_NAME = re.compile(r"acquisition|\bSPAC\b|blank.?check|capital corp(oration)?\.? [IVX]+$", re.I)
+SPAC_NAME = re.compile(MARKETS["us"]["spac"], re.I)
+EXCL_NAME = None
 
 
 def is_spac(row):
@@ -210,13 +291,44 @@ def stage1_prefilter(rows):
 # 2단계: 일봉 + 매집 점수
 # --------------------------------------------------------------------------
 def yahoo_symbol(t):
-    return t.replace(".", "-")
+    if MK["us"]:
+        return t.replace(".", "-")
+    return t + SUFFIX.get(t, ".KS")
+
+
+def kr_resolve(tickers):
+    """국내 종목이 코스피(.KS)인지 코스닥(.KQ)인지 알아내 기억해 둔다. 스크리너가 구분해 주지 않아서 직접 확인."""
+    import yfinance as yf
+    todo = [t for t in tickers if t not in SUFFIX]
+    for suf in (".KS", ".KQ"):
+        left = [t for t in todo if t not in SUFFIX]
+        for i in range(0, len(left), 100):
+            chunk = left[i:i + 100]
+            try:
+                df = yf.download([t + suf for t in chunk], period="5d", interval="1d", group_by="ticker",
+                                 auto_adjust=False, threads=True, progress=False)
+            except Exception:
+                continue
+            for t in chunk:
+                try:
+                    x = (df[t + suf] if isinstance(df.columns, pd.MultiIndex) else df)["Close"].dropna()
+                    if len(x):
+                        SUFFIX[t] = suf
+                except Exception:
+                    pass
+            time.sleep(0.5)
+    if todo:
+        (DATA_DIR / "suffix.json").write_text(json.dumps(SUFFIX), encoding="utf-8")
+        log(f"[국내] 거래소 구분 확인 {sum(1 for t in todo if t in SUFFIX)}/{len(todo)}개")
 
 
 def fetch_bars(tickers, period="1y", keep_today=False):
     """{티커: DataFrame(Open, High, Low, Close, Volume)}"""
     import yfinance as yf
     bars = {}
+    if not MK["us"]:
+        kr_resolve(tickers)
+        tickers = [t for t in tickers if t in SUFFIX]
     syms = {yahoo_symbol(t): t for t in tickers}
     names = list(syms)
     for i in range(0, len(names), 50):
@@ -237,9 +349,9 @@ def fetch_bars(tickers, period="1y", keep_today=False):
                 d = df[s] if isinstance(df.columns, pd.MultiIndex) else df
                 d = d[["Open", "High", "Low", "Close", "Volume"]].dropna()
                 d = d[d["Volume"] > 0]
-                now_et = datetime.now(ZoneInfo("America/New_York"))
+                now_et = datetime.now(ZoneInfo(MK["tz"]))
                 if (not keep_today and len(d) and d.index[-1].date() == now_et.date()
-                        and (9, 30) <= (now_et.hour, now_et.minute) < (16, 20)):
+                        and MK["open"] <= (now_et.hour, now_et.minute) < MK["close_buf"]):
                     d = d.iloc[:-1]
                 if len(d) >= 75:
                     bars[syms[s]] = d
@@ -335,10 +447,10 @@ def accumulation_score(d: pd.DataFrame):
         cautions.append("종가가 주로 저가 쪽에서 끝남")
     if to_high > 0.15:
         cautions.append(f"20일 고점까지 {to_high * 100:.0f}% 남음")
-    if dollar10 < 500_000:
-        cautions.append(f"거래대금 적음 (하루 ${dollar10:,.0f})")
-    if c[-1] < 1.0:
-        cautions.append("1달러 미만 (상장폐지 위험 구간)")
+    if dollar10 < MK["low_dv"]:
+        cautions.append(f"거래대금 적음 (하루 {money(dollar10)})")
+    if c[-1] < MK["penny"]:
+        cautions.append(MK["penny_text"])
 
     metrics = {
         "dollar10": round(dollar10), "range60": round(float(rng[-60:].mean() * 100), 2),
@@ -492,6 +604,8 @@ FINRA_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{d}.txt"
 def finra_load(dates, symbols):
     """dates: 'YYYYMMDD' 목록 -> {날짜: {심볼: (공매도 표시 거래량, 장외 거래량)}}. 실패한 날은 빠진다."""
     out, want = {}, set(symbols)
+    if not MK["us"]:
+        return out
     sess = requests.Session()
     sess.headers.update({"User-Agent": "Mozilla/5.0"})
     for d in dates:
@@ -568,6 +682,9 @@ class Sec:
         self.s.headers.update({"User-Agent": SEC_UA, "Accept-Encoding": "gzip, deflate"})
         self.cik = {}
         self.ok = True
+        if not MK["us"]:            # 국내 공시(DART)는 아직 연결 전
+            self.ok = False
+            return
         try:
             r = self._get("https://www.sec.gov/files/company_tickers.json")
             self.cik = {v["ticker"].upper(): int(v["cik_str"]) for v in r.json().values()}
@@ -660,7 +777,7 @@ def build_item(row, d, sc):
     tech = technicals(d)
     cautions = sc["cautions"] + tech.pop("cautions")
     return {
-        "ticker": row["name"], "name": row.get("description") or "",
+        "ticker": row["name"], "name": row.get("description") or "", "ysym": yahoo_symbol(row["name"]),
         "exchange": row.get("exchange"), "sector": row.get("sector"),
         "price": round(float(c[-1]), 4), "market_cap": row.get("market_cap_basic"),
         "float": flt, "turnover10": turnover,
@@ -745,7 +862,7 @@ def add_ownership(results, stats):
         stats["shares_field"] = field
         if field:
             rows = tv_scan(["name", field], [{"left": "type", "operation": "equal", "right": "stock"},
-                                             {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+                                             *ex_filter(),
                                              {"left": "market_cap_basic", "operation": "in_range",
                                               "right": [CONFIG["min_market_cap"], CONFIG["max_market_cap"]]}])
             sh = {r["name"]: r[field] for r in rows if r.get(field)}
@@ -839,7 +956,7 @@ def run():
             log(f"  {t}: 점수 계산 실패 ({e})")
     # 소형주 지수(IWM) 대비 강도: 시장이 빠질 때 버티는 종목인지
     try:
-        iwm = fetch_bars(["IWM"]).get("IWM")
+        iwm = fetch_bars(["IWM"]).get("IWM") if MK["us"] else None
         iwm20 = (float(iwm["Close"].iloc[-1]) / float(iwm["Close"].iloc[-21]) - 1) * 100 if iwm is not None else None
     except Exception:
         iwm20 = None
@@ -942,7 +1059,7 @@ def run():
 # --------------------------------------------------------------------------
 # 장중 실시간 스캔 (가벼움: 스크리너 요청 1번)
 # --------------------------------------------------------------------------
-ET = ZoneInfo("America/New_York")
+ET = ZoneInfo("America/New_York")      # set_market()이 시장의 시간대로 바꾼다
 # 미국 정규장에서 시간이 지남에 따라 하루 거래량의 몇 %가 체결되는지 (장 초반·막판에 몰리는 U자형, 근사치)
 VOLUME_CURVE = [(0, 0.0), (15, 0.07), (30, 0.12), (60, 0.20), (120, 0.33), (180, 0.43),
                 (240, 0.52), (300, 0.62), (360, 0.78), (390, 1.0)]
@@ -975,7 +1092,7 @@ def live_snapshot(rows, minutes, now_et, demo=False):
             gainers.append({"ticker": t, "name": r.get("description") or "", "exchange": r.get("exchange"),
                             "market_cap": r.get("market_cap_basic"), "float": r.get("float_shares_outstanding"),
                             "accum_score": accum.get(t), **q})
-        pegged = 9.5 <= price <= 12 and abs(chg) < 0.5      # 10달러 근처에 묶여 거의 안 움직임: SPAC일 가능성이 높음
+        pegged = MK["us"] and 9.5 <= price <= 12 and abs(chg) < 0.5      # 10달러 근처에 묶여 거의 안 움직임: SPAC일 가능성이 높음
         if (pace >= CONFIG["live_hot_rvol"] and lo <= chg <= hi and not pegged
                 and vol * price >= CONFIG["live_min_dollar"]):
             hot.append({"ticker": t, "name": r.get("description") or "", "exchange": r.get("exchange"),
@@ -1039,7 +1156,7 @@ def live_details(snap, minutes, now_et, dbg=None):
 
 def run_live(force=False):
     now = datetime.now(ET)
-    minutes = (now.hour * 60 + now.minute) - (9 * 60 + 30)
+    minutes = (now.hour * 60 + now.minute) - (MK["open"][0] * 60 + MK["open"][1])
     if not force and (now.weekday() >= 5 or minutes < 10 or minutes > 400):
         log(f"미국 정규장 시간이 아님 (뉴욕 {now:%a %H:%M}) - 건너뜀")
         return
@@ -1263,7 +1380,7 @@ def run_research():
                 f = research_features(d, i)
             except Exception:
                 continue
-            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or c[i] < CONFIG["min_price"] or f["거래대금(로그)"] < np.log10(150_000):
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or c[i] < CONFIG["min_price"] or f["거래대금(로그)"] < np.log10(CONFIG["min_dollar_volume"]):
                 continue
             vavg = v[i - 19:i + 1].mean()
             jump = next((j for j in range(i + 1, i + R_H + 1)
@@ -1440,9 +1557,9 @@ def event_study(bars):
         ("종가가 고가 쪽 (CMF)", lambda f, e: f["CMF"] >= 0.1),
         ("최근 급등 1번 이상", lambda f, e: f["최근 120일 급등일 횟수"] >= 1),
         ("최근 급등 3번 이상", lambda f, e: f["최근 120일 급등일 횟수"] >= 3),
-        ("주가 2달러 미만", lambda f, e: f["주가(로그)"] < np.log10(2)),
-        ("주가 5달러 미만", lambda f, e: f["주가(로그)"] < np.log10(5)),
-        ("거래대금 적음", lambda f, e: f["거래대금(로그)"] < 6),
+        (f"주가 {MK['p2_label']} 미만", lambda f, e: f["주가(로그)"] < np.log10(MK["p2"])),
+        (f"주가 {MK['p5_label']} 미만", lambda f, e: f["주가(로그)"] < np.log10(MK["p5"])),
+        ("거래대금 적음", lambda f, e: f["거래대금(로그)"] < np.log10(MK["dv1m"])),
         ("하루 6% 이상 움직임", lambda f, e: f["60일 평균 변동폭%"] >= 6),
     ]
 
@@ -1473,7 +1590,7 @@ def event_study(bars):
                 f = research_features(d, J - 1)
             except Exception:
                 continue
-            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(150_000):
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(CONFIG["min_dollar_volume"]):
                 continue
             e = extras(c, v, J - 1)
             ev.append([bool(fn(f, e)) for _, fn in CONDS])
@@ -1491,7 +1608,7 @@ def event_study(bars):
                 f = research_features(d, int(i))
             except Exception:
                 continue
-            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(150_000):
+            if f["60일 평균 변동폭%"] < CONFIG["min_daily_range"] or f["거래대금(로그)"] < np.log10(CONFIG["min_dollar_volume"]):
                 continue
             ct.append([bool(fn(f, extras(c, v, int(i)))) for _, fn in CONDS])
             base = v[i - 59:i - 9].mean()
@@ -1568,7 +1685,7 @@ def precursor(model, d):
     px_, dv_ = 10 ** f["주가(로그)"], 10 ** f["거래대금(로그)"]
     ji, jd = model["features"].index("주가(로그)"), model["features"].index("거래대금(로그)")
     if contrib[ji] > 0.05:
-        drivers.append(f"싼 주가 ${px_:.2f}")
+        drivers.append(f"싼 주가 {money(px_)}")
     if contrib[jd] > 0.05:
         drivers.append("거래대금 적음")
     c_ = d["Close"].to_numpy(dtype=float)
@@ -1611,11 +1728,11 @@ GROUP_KO = {"quality": "수익성", "growth": "성장", "value": "가격 매력"
 
 
 def tv_scan(columns, filters, limit=6000, sort=("market_cap_basic", "desc")):
-    payload = {"markets": ["america"], "symbols": {"query": {"types": []}, "tickers": []}, "options": {"lang": "en"},
+    payload = {"markets": [MK["tv"]], "symbols": {"query": {"types": []}, "tickers": []}, "options": {"lang": MK["lang"]},
                "columns": columns, "filter": filters, "sort": {"sortBy": sort[0], "sortOrder": sort[1]}, "range": [0, limit]}
     r = requests.post(TV_URL, json=payload, timeout=40, headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"})
     r.raise_for_status()
-    return [dict(zip(columns, it["d"])) for it in r.json().get("data", [])]
+    return clean_rows([dict(zip(columns, it["d"])) for it in r.json().get("data", [])]) if "description" in columns else [dict(zip(columns, it["d"])) for it in r.json().get("data", [])]
 
 
 def tv_probe(fields):
@@ -1644,7 +1761,7 @@ def run_longterm(debug):
     extra = [f for f in LT_EXTRA if f in valid]
     lo_cap, hi_cap = CONFIG["lt_cap_range"]
     filters = [{"left": "type", "operation": "equal", "right": "stock"},
-               {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+               *ex_filter(),
                {"left": "market_cap_basic", "operation": "in_range", "right": [lo_cap, hi_cap]},
                {"left": "close", "operation": "egreater", "right": CONFIG["lt_min_price"]}]
     if "is_primary" in valid:
@@ -1729,6 +1846,10 @@ def run_longterm(debug):
     try:
         import yfinance as yf
         top = items[: CONFIG["lt_history_top"]]
+        if not MK["us"]:
+            kr_resolve([it["ticker"] for it in top])
+        for it in top:
+            it["ysym"] = yahoo_symbol(it["ticker"])
         px = yf.download([yahoo_symbol(it["ticker"]) for it in top], period="5y", interval="1wk",
                          group_by="ticker", auto_adjust=True, threads=True, progress=False)
         for it in top:
@@ -1795,8 +1916,8 @@ def run_sectors(debug):
     valid = set(tv_probe(cols[2:]))
     cols = ["name", "description"] + [c for c in cols[2:] if c in valid]
     rows = tv_scan(cols, [{"left": "type", "operation": "equal", "right": "stock"},
-                          {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
-                          {"left": "market_cap_basic", "operation": "egreater", "right": 300_000_000}])
+                          *ex_filter(),
+                          {"left": "market_cap_basic", "operation": "egreater", "right": MK["sector_min_cap"]}])
     rows = [r for r in rows if r.get("industry") and not is_spac(r) and r.get("Perf.1M") is not None]
     debug["sector_universe"] = len(rows)
     by = {}
@@ -1871,7 +1992,7 @@ def run_tick(now=None):
     week = now.strftime("%G-%V")
     sleep_s, did = 300, None
     # 정밀 스캔 대상일: 장 마감 후면 오늘, 다음 날 개장 전이면 어제 (놓친 날을 따라잡기 위함). 주말 장은 없음.
-    due = now if hm >= 1615 else (now - timedelta(days=1) if hm < 930 else None)
+    due = now if hm >= MK["due_after"] else (now - timedelta(days=1) if hm < MK["open_hm"] else None)
     due_day = due.strftime("%Y-%m-%d") if due is not None and due.weekday() < 5 else None
 
     def attempt(key, mark, jobs):
@@ -1891,12 +2012,18 @@ def run_tick(now=None):
         st[key + "_tries"] = {mark: n + 1}
         st[key + "_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    if wd < 5 and 935 <= hm < 1605:
-        try:
-            run_live()
-        except Exception:
-            log(f"실시간 실패:\n{traceback.format_exc()[-600:]}")
-        did, sleep_s = "live", 540
+    if wd < 5 and MK["live_win"][0] <= hm < MK["live_win"][1]:
+        mark = Path(f"/tmp/keeper_last_live_{MK['key']}")      # 두 시장을 번갈아 확인하므로, 실시간은 최소 8분 간격 유지
+        last = float(mark.read_text()) if mark.exists() else 0
+        if time.time() - last >= 480:
+            try:
+                run_live()
+            except Exception:
+                log(f"실시간 실패:\n{traceback.format_exc()[-600:]}")
+            mark.write_text(str(time.time()))
+            did, sleep_s = "live", 540
+        else:
+            sleep_s = max(30, int(540 - (time.time() - last)))
     elif due_day and st.get("daily") != due_day:
         attempt("daily", due_day, [("정밀 스캔", run), ("장기투자·업종", run_market)])
         did, sleep_s = "daily", 60
@@ -1905,8 +2032,8 @@ def run_tick(now=None):
         did, sleep_s = "weekly", 60
     if did and did != "live":
         (DATA_DIR / "keeper_state.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
-    Path("/tmp/keeper_sleep").write_text(str(sleep_s))
-    log(f"tick: 뉴욕 {now:%a %H:%M} · 한 일: {did or '없음'} · {sleep_s}초 쉼")
+    Path(f"/tmp/keeper_sleep_{MK['key']}").write_text(str(sleep_s))
+    log(f"tick[{MK['key']}]: 현지 {now:%a %H:%M} · 한 일: {did or '없음'} · {sleep_s}초 쉼")
     return did, sleep_s
 
 
@@ -1994,7 +2121,9 @@ if __name__ == "__main__":
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
     ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
+    ap.add_argument("--market", choices=["us", "kr"], default="us", help="us 미국(기본) / kr 국내")
     a = ap.parse_args()
+    set_market(a.market)
     try:
         if a.demo:
             run_demo()

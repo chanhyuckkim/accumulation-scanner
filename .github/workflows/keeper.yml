@@ -38,6 +38,7 @@ jobs:
           while [ $(( $(date +%s) - start )) -lt 18000 ]; do
             git pull --rebase -X theirs || { git rebase --abort 2>/dev/null || true; }
             python scanner/scan.py --mode tick || true
+            python scanner/scan.py --market kr --mode tick || true
             git add docs/data
             if ! git diff --cached --quiet; then
               git commit -m "auto $(date -u +%Y-%m-%dT%H:%M)"
@@ -47,7 +48,9 @@ jobs:
                 sleep 5
               done
             fi
-            sleep "$(cat /tmp/keeper_sleep 2>/dev/null || echo 300)"
+            a=$(cat /tmp/keeper_sleep_us 2>/dev/null || echo 300)
+            b=$(cat /tmp/keeper_sleep_kr 2>/dev/null || echo 300)
+            sleep $(( a < b ? a : b ))
           done
       - name: 다음 실행 시작시키기
         if: always() && !cancelled()
