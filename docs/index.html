@@ -770,6 +770,14 @@ function renderHist(){
       <div class="tile"><b class="${cls(A.next1_median)}">${pct(A.next1_median,1)}</b><span>다음 날 보통</span></div></div></div>
     <details><summary>급등 전날 모습 전체</summary><div class="in"><table class="num"><tr><th>모습</th><th>급등 전</th><th>평소</th><th>배수</th></tr>
       ${E.conditions.map(c => `<tr><td>${esc(c.cond)}</td><td>${c.event_pct}%</td><td>${c.control_pct}%</td><td><b>${c.lift}</b></td></tr>`).join("")}</table></div></details>`; }
+  const TR = state.tr && state.tr.variants && state.tr.variants[0];
+  if (TR) o += `<div class="box"><h3>차트의 매수·매도 신호 <span>${TR.stocks}종목 · ${TR.trades.toLocaleString()}번</span></h3>
+    <div class="tiles"><div class="tile"><b>${TR.win}%</b><span>이긴 비율</span><em>보통 ${pct(TR.median,0)}</em></div>
+      <div class="tile"><b>${TR.big_win}%</b><span>+30% 넘게 번 매매</span><em>−15% 넘게 잃은 매매 ${TR.big_loss}%</em></div>
+      <div class="tile"><b>${TR.beat_hold}%</b><span>그냥 보유보다 나은 종목</span><em>보통 ${pct(TR.strat_median,0)} vs ${pct(TR.hold_median,0)}</em></div></div>
+    <div class="cap">무작위 종목 약 2년 · 매수 신호에 사서 매도 신호에 판 경우 · 비용 ${(state.tr.fee*100).toFixed(2)}% 반영</div></div>
+    <details><summary>신호 설정별 비교</summary><div class="in"><table class="num"><tr><th>설정</th><th>이긴 비율</th><th>보통</th><th>보유보다 나음</th></tr>
+      ${state.tr.variants.map(v => `<tr><td>${esc(v.label)}<br><small>${v.trades.toLocaleString()}번 · ATR ${v.period}일 × ${v.mult}</small></td><td><b>${v.win}%</b></td><td class="${cls(v.median)}">${pct(v.median,0)}</td><td>${v.beat_hold}%</td></tr>`).join("")}</table></div></details>`;
   if (Mo && Mo.exit_rules) o += Mo.exit_rules.map(g => `<details><summary>팔 때 규칙 비교 · ${g.group.includes("98")?"신호 강함":"신호 전체"}</summary><div class="in">${rulesHtml(g)}<div class="cap">10거래일 기준 · 수수료 제외</div></div></details>`).join("");
   if (b && b.buckets && b.baseline) o += `<details><summary>조용한 매수세 점수 성적</summary><div class="in">${bars(b.buckets.slice(0,3).map(x => [x.label, x.spike20]).concat([["전체 종목", b.baseline.spike20, 1]]), Math.max(b.baseline.spike20, ...b.buckets.map(x => x.spike20)))}
     <div class="cap">10일 안에 +20% 오른 비율 · 점수가 높아도 급등은 늘지 않았어요</div></div></details>`;
@@ -798,7 +806,7 @@ $$("nav button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
 $("#helpbtn").onclick = () => setTab("help");
 const getJson = async f => { try { const r = await fetch(`data/${KR()?"kr/":""}${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
 async function load(){
-  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors"].map(f => getJson(f+".json")));
+  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx, state.tr] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors","trend"].map(f => getJson(f+".json")));
   state.hist = state.hist || []; state.sort = M() ? "pre" : "accum";
   $$("#mk button").forEach(b => b.classList.toggle("on", b.dataset.mk === MKT)); render();
 }
