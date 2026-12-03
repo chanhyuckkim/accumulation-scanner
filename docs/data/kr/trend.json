@@ -1,0 +1,52 @@
+{
+ "generated_at": "2026-12-03T13:53:50+00:00",
+ "tickers": 487,
+ "fee": 0.0025,
+ "variants": [
+  {
+   "label": "기본 (앱 차트와 같음)",
+   "period": 10,
+   "mult": 3.0,
+   "stocks": 484,
+   "trades": 3032,
+   "win": 35,
+   "avg": 3.3,
+   "median": -5.7,
+   "big_win": 10.1,
+   "big_loss": 19.6,
+   "strat_median": -11.4,
+   "hold_median": -6.5,
+   "beat_hold": 44
+  },
+  {
+   "label": "더 민감하게",
+   "period": 10,
+   "mult": 2.0,
+   "stocks": 485,
+   "trades": 5255,
+   "win": 37,
+   "avg": 2.4,
+   "median": -3.5,
+   "big_win": 7.6,
+   "big_loss": 11.3,
+   "strat_median": -4.0,
+   "hold_median": -5.2,
+   "beat_hold": 52
+  },
+  {
+   "label": "더 둔하게",
+   "period": 20,
+   "mult": 4.0,
+   "stocks": 482,
+   "trades": 1922,
+   "win": 35,
+   "avg": 3.9,
+   "median": -7.8,
+   "big_win": 12.3,
+   "big_loss": 31.4,
+   "strat_median": -12.6,
+   "hold_median": -6.7,
+   "beat_hold": 46
+  }
+ ]
+}
