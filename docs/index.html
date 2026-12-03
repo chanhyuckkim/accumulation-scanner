@@ -280,7 +280,7 @@ function renderList(){
       <div class="cap">같은 신호였던 과거 ${g.n}건의 결과 ›</div></button>
       <div class="chips">${[[98,"강함만"],[95,"보통 이상"],[90,"전체"]].map(([v,l]) => `<button class="chip ${state.minPre===v?"on":""}" data-minpre="${v}">${l}</button>`).join("")}</div>`;
   } else h += `<div class="chips">${[[70,"70점 이상"],[50,"50점 이상"],[30,"전체"]].map(([v,l]) => `<button class="chip ${state.minScore===v?"on":""}" data-min="${v}">${l}</button>`).join("")}</div>`;
-  h += `<input class="search" id="q" type="search" placeholder="종목 찾기 (목록에 없는 종목도)" value="${esc(state.q)}">`;
+  const top = h; h = "";
   let extra = [];
   if (q){ if (!state.idx && !state.idxLoading){ state.idxLoading = true; getJson("index.json").then(x => { state.idx = x || {items:[]}; state.idxLoading = false; if (state.tab==="list" && state.q) { const pos = $("#q") && $("#q").selectionStart; renderList(); const n=$("#q"); if (n){ n.focus(); n.setSelectionRange(pos,pos); } } }); }
     const shown = new Set(rows.map(r => r.ticker));
@@ -298,10 +298,15 @@ function renderList(){
       <div class="l"><div class="tk">${esc(TT(it))}</div><div class="nm">${esc(NN(it))}</div></div>
       <div class="pr num"><b>${px(e.p)}</b><span class="${cls(e.c)}">${pct(e.c,1)}</span></div></div>
       <div class="tags">${vChip(it)}<span>${sigHtml(it)}</span></div></button>`; }).join("");
-  $("#main").innerHTML = h;
+  if (!$("#main #q")){
+    $("#main").innerHTML = `<div id="ltop"></div><input class="search" id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="종목 찾기 (목록에 없는 종목도)"><div id="lres"></div>`;
+    $("#q").value = state.q;
+    $("#q").oninput = e => { state.q = e.target.value; renderList(); };
+  }
+  $("#ltop").innerHTML = top;
+  $("#lres").innerHTML = h;
   $$("[data-lite]").forEach(b => b.onclick = () => openLite(b.dataset.lite));
   rows.forEach(it => spark(document.querySelector(`canvas[data-spark="${CSS.escape(it.ticker)}"]`), it));
-  $("#q").oninput = e => { state.q = e.target.value; const pos = e.target.selectionStart; renderList(); const n=$("#q"); n.focus(); n.setSelectionRange(pos,pos); };
   $$("[data-min]").forEach(b => b.onclick = () => { state.minScore = +b.dataset.min; renderList(); });
   $$("[data-minpre]").forEach(b => b.onclick = () => { state.minPre = +b.dataset.minpre; renderList(); });
   $$("[data-sort]").forEach(b => b.onclick = () => { state.sort = b.dataset.sort; renderList(); });
