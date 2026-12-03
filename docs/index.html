@@ -38,6 +38,10 @@ h1{margin:0;font-size:22px;font-weight:700;letter-spacing:-.03em;flex:1}
 .dot i{width:6px;height:6px;border-radius:50%;background:var(--faint)}
 .dot.live{color:var(--good)}.dot.live i{background:var(--good);animation:bl 1.6s infinite}
 @keyframes bl{50%{opacity:.25}}
+.mk{display:flex;background:var(--panel2);border-radius:9px;padding:2px}
+.mk button{padding:5px 10px;border-radius:7px;font-size:13px;font-weight:600;color:var(--dim)}
+.mk button.on{background:var(--bg);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+h1{white-space:nowrap}
 .qbtn{width:28px;height:28px;border-radius:50%;background:var(--panel2);color:var(--dim);font-weight:600;font-size:14px}
 main{padding:4px 0 calc(env(safe-area-inset-bottom) + 84px);max-width:720px;margin:0 auto}
 nav{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;background:var(--bg);border-top:1px solid var(--line);
@@ -174,7 +178,7 @@ td small{color:var(--dim);font-size:12px}
 </style>
 </head>
 <body>
-<header><h1>매집 스캐너</h1><div class="dot" id="dot"><i></i><span></span></div><button class="qbtn" id="helpbtn" aria-label="용어 설명">?</button></header>
+<header><h1>매집 스캐너</h1><div class="mk" id="mk"><button data-mk="us">미국</button><button data-mk="kr">국내</button></div><div class="dot" id="dot"><i></i><span></span></div><button class="qbtn" id="helpbtn" aria-label="용어 설명">?</button></header>
 <main id="main"></main>
 <nav>
   <button data-tab="list" class="on"><svg viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>급등</button>
@@ -190,12 +194,20 @@ const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s)
 const state = {data:null, hist:[], live:null, bt:null, rs:null, lt:null, sx:null, tab:"list", sort:"pre", minPre:90, minScore:50, q:"", range:60, sub:"obv",
                ov:{ma5:false, ma20:true, ma60:false, ma120:false, bb:false, avwap:true, vp:false}, open:null};
 const esc = s => String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let MKT = "us"; try { MKT = localStorage.getItem("accum-mk") === "kr" ? "kr" : "us"; } catch(e){}
+const KR = () => MKT === "kr";
+const TT = it => KR() ? (it.name || it.ticker) : it.ticker;            // 큰 글자: 국내는 종목명, 미국은 티커
+const NN = it => KR() ? it.ticker : (it.name || "");                   // 작은 글자
+const AV = it => KR() ? (it.name || it.ticker).slice(0,1) : it.ticker.slice(0,2);
+const won = n => n>=1e12 ? (n/1e12).toFixed(1)+"조" : n>=1e8 ? Math.round(n/1e8).toLocaleString()+"억" : n>=1e4 ? Math.round(n/1e4).toLocaleString()+"만" : Math.round(n).toLocaleString();
+const money = n => n==null ? "-" : KR() ? won(n)+(n<1e4?"원":"") : "$"+big(n);
+const ylink = (it, tail) => `https://finance.yahoo.com/quote/${encodeURIComponent(it.ysym || it.ticker.replace(".","-"))}/${tail}`;
 const big = n => n==null ? "-" : n>=1e9 ? (n/1e9).toFixed(1)+"B" : n>=1e6 ? (n/1e6).toFixed(1)+"M" : n>=1e3 ? (n/1e3).toFixed(0)+"K" : String(Math.round(n));
 const pct = (x, d=1) => x==null ? "-" : (x>0?"+":"") + (+x).toFixed(d) + "%";
 const cls = x => x>0 ? "up" : x<0 ? "down" : "";
-const px = p => p==null ? "-" : "$" + (p<1 ? p.toFixed(3) : p.toFixed(2));
+const px = p => p==null ? "-" : KR() ? Math.round(p).toLocaleString()+"원" : "$" + (p<1 ? p.toFixed(3) : p.toFixed(2));
 const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const tvUrl = (ex, t) => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent((ex?ex+":":"")+t)}`;
+const tvUrl = (ex, t) => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(KR() ? "KRX:"+t : (ex?ex+":":"")+t)}`;
 const SECTOR = {"Technology Services":"IT 서비스","Electronic Technology":"전자·반도체","Health Technology":"제약·바이오","Finance":"금융","Retail Trade":"소매","Consumer Services":"소비자 서비스","Producer Manufacturing":"산업재","Energy Minerals":"에너지","Non-Energy Minerals":"광물·소재","Process Industries":"화학","Commercial Services":"기업 서비스","Transportation":"운송","Utilities":"전기·가스","Health Services":"의료 서비스","Consumer Non-Durables":"생활 소비재","Consumer Durables":"내구 소비재","Industrial Services":"산업 서비스","Distribution Services":"유통","Communications":"통신","Miscellaneous":"기타"};
 const sec = s => SECTOR[s] || s || "";
 /* 예전 형식의 긴 문장이 와도 짧게 보이도록 */
@@ -228,10 +240,10 @@ function verdict(it){
 }
 const vChip = it => { const v = verdict(it); return v ? `<span class="tag v-${v.k}">${VD[v.k][0]}</span>` : ""; };
 
-function marketOpen(){   // 뉴욕 평일 9:30~16:00 (휴장일은 구분하지 못함)
-  const p = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York", weekday:"short", hour:"2-digit", minute:"2-digit", hour12:false}).formatToParts(new Date());
+function marketOpen(){   // 평일 장 시간인지 (휴장일은 구분하지 못함). 미국: 뉴욕 9:30~16:00, 국내: 서울 9:00~15:30
+  const p = new Intl.DateTimeFormat("en-US", {timeZone: KR() ? "Asia/Seoul" : "America/New_York", weekday:"short", hour:"2-digit", minute:"2-digit", hour12:false}).formatToParts(new Date());
   const g = k => p.find(x => x.type===k).value, m = (+g("hour")%24)*60 + +g("minute");
-  return !["Sat","Sun"].includes(g("weekday")) && m >= 570 && m < 960;
+  return !["Sat","Sun"].includes(g("weekday")) && (KR() ? (m >= 540 && m < 930) : (m >= 570 && m < 960));
 }
 function head(){
   const d = $("#dot");
@@ -252,7 +264,7 @@ function riskTags(it, max){
 /* ---------- 급등 ---------- */
 function renderList(){
   const d = state.data;
-  if (!d){ $("#main").innerHTML = '<div class="empty">아직 데이터가 없어요</div>'; return; }
+  if (!d){ $("#main").innerHTML = `<div class="empty">${KR() ? "국내장 데이터를 준비하고 있어요" : "아직 데이터가 없어요"}</div>`; return; }
   const pre = state.sort==="pre" && M(), q = state.q.trim().toUpperCase();
   const rows = d.results.filter(it => (pre ? (it.pre && it.lists && it.lists.includes("pre") && it.pre.pct >= state.minPre) : (inAccum(it) && it.score >= state.minScore))
       && (!q || it.ticker.includes(q) || (it.name||"").toUpperCase().includes(q)))
@@ -271,7 +283,7 @@ function renderList(){
   if (!rows.length) h += '<div class="empty">해당 종목이 없어요</div>';
   rows.forEach(it => { const lq = quote(it.ticker), p = lq ? lq.price : it.price, ch = lq ? lq.chg : it.metrics.day_chg;
     h += `<button class="card" data-t="${esc(it.ticker)}"><div class="row1">
-      <div class="av">${esc(it.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
+      <div class="av">${esc(AV(it))}</div><div class="l"><div class="tk">${esc(TT(it))}</div><div class="nm">${esc(NN(it))}</div></div>
       <div class="pr num"><b>${px(p)}</b><span class="${cls(ch)}">${pct(ch,1)}</span></div></div>
       <canvas data-spark="${esc(it.ticker)}"></canvas>
       <div class="tags">${pre ? `${vChip(it)}<span>${sigHtml(it)}</span>` : `<span class="tag v-watch">매수세 ${it.score}점</span>`}${riskTags(it, pre?1:2)}</div></button>`; });
@@ -288,27 +300,27 @@ function renderList(){
 /* ---------- 실시간 ---------- */
 function renderLive(){
   const L = state.live;
-  if (!L){ $("#main").innerHTML = '<div class="empty">미국 장이 열리면 표시돼요<br><small>한국 시간 밤 11:30 ~ 새벽 6:00</small></div>'; return; }
+  if (!L){ $("#main").innerHTML = '<div class="empty">미국 장이 열리면 표시돼요<br><small>${KR() ? "오전 9:00 ~ 오후 3:30" : "한국 시간 밤 11:30 ~ 새벽 6:00"}</small></div>'; return; }
   const inList = t => findItem(t);
   const row = x => { const it = inList(x.ticker);
     return `<button class="card" ${it ? `data-open="${esc(x.ticker)}"` : `data-href="${esc(tvUrl(x.exchange, x.ticker))}"`}><div class="row1">
-      <div class="av">${esc(x.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
+      <div class="av">${esc(AV(x))}</div><div class="l"><div class="tk">${esc(TT(x))}</div><div class="nm">${esc(NN(x))}</div></div>
       <div class="pr num"><b style="color:var(--accent)">${x.pace.toFixed(1)}배</b><span class="${cls(x.chg)}">${px(x.price)} ${pct(x.chg,1)}</span></div></div>
       ${it && it.pre ? `<div class="tags">${vChip(it)}<span>${sigHtml(it)}</span></div>` : ""}</button>`; };
   const rowUp = x => { const it = inList(x.ticker);
     return `<button class="card" ${it ? `data-open="${esc(x.ticker)}"` : `data-href="${esc(tvUrl(x.exchange, x.ticker))}"`}><div class="row1">
-      <div class="av">${esc(x.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
+      <div class="av">${esc(AV(x))}</div><div class="l"><div class="tk">${esc(TT(x))}</div><div class="nm">${esc(NN(x))}</div></div>
       <div class="pr num"><b class="up">${pct(x.chg,0)}</b><span style="color:var(--sub)">${px(x.price)} · 거래 ${x.pace.toFixed(1)}배</span></div></div>
       ${it && it.pre ? `<div class="tags">${vChip(it)}${riskTags(it,2)}</div>` : ""}</button>`; };
   const mine = (state.data ? state.data.results : []).filter(it => L.quotes[it.ticker] && L.quotes[it.ticker].ignite)
       .map(it => ({ticker:it.ticker, name:it.name, exchange:it.exchange, ...L.quotes[it.ticker]})).sort((a,b) => b.pace-a.pace);
-  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="cap" style="padding:0 20px;margin:6px 0 0">${marketOpen() ? "갱신이 멈췄어요" : "장이 닫혀 있어요"} · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
+  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="cap" style="padding:0 20px;margin:6px 0 0">${marketOpen() ? "갱신이 멈췄어요" : "장이 닫혀 있어요"} · 마지막 ${esc(L.et_time)}</div>`}
     <div class="lhead first">내 후보 중 거래 붙는 종목 <span>${mine.length}</span></div>
     ${mine.length ? mine.map(row).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>'}
     <div style="border-top:10px solid var(--band);margin-top:10px"></div><div class="seg"><button data-lv="quiet" class="${state.lv!=="up"?"on":""}">덜 오른 종목 ${L.hot.length}</button><button data-lv="up" class="${state.lv==="up"?"on":""}">오르는 종목 ${(L.gainers||[]).length}</button></div>
     ${state.lv==="up" ? ((L.gainers||[]).length ? L.gainers.map(rowUp).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>')
                       : (L.hot.length ? L.hot.map(row).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>')}
-    <div class="foot">배수 = 이 시각 평소 거래량 대비 · 시세 최대 15분 지연 · 소형주만</div>`;
+    <div class="foot">배수 = 이 시각 평소 거래량 대비 · 시세 최대 15분 지연 · ${KR() ? "중소형주만" : "소형주만"}</div>`;
   $$("[data-lv]").forEach(b => b.onclick = () => { state.lv = b.dataset.lv; renderLive(); });
   $$("[data-open]").forEach(b => b.onclick = () => openDetail(b.dataset.open));
   $$("[data-href]").forEach(b => b.onclick = () => window.open(b.dataset.href, "_blank", "noopener"));
@@ -330,7 +342,7 @@ function openDetail(t){
   const exg = Mo && Mo.exit_rules && it.pre ? (Mo.exit_rules.find(x => (it.pre.pct>=98) === x.group.includes("98")) || Mo.exit_rules[Mo.exit_rules.length-1]) : null;
   $("#detail").innerHTML = `
   <div class="dhead"><button class="back" id="back" aria-label="뒤로">‹</button>
-    <div style="flex:1;min-width:0"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
+    <div style="flex:1;min-width:0"><div class="tk">${esc(TT(it))}</div><div class="nm">${esc(NN(it))}</div></div>
     <div class="pr num"><b>${px(p)}</b><span class="${cls(q?q.chg:m.day_chg)}">${pct(q?q.chg:m.day_chg,1)}</span></div></div>
   <div class="dbody">
     ${vd ? `<div class="verdict"><b style="color:${VD[vd.k][1]}">${VD[vd.k][0]}</b><span>${esc(vd.why)}${it.est?" · 장중 추정":""}</span></div>` : ""}
@@ -345,7 +357,7 @@ function openDetail(t){
         <div class="tile"><b>${Math.round(G.dd15)}%</b><span>크게 빠짐</span><em>전체 ${Math.round(Mo.base.dd15)}%</em></div></div>
       ${it.pre.drivers.length ? `<div class="tags">${it.pre.drivers.map(x => `<span class="tag">${esc(short(x))}</span>`).join("")}</div>` : ""}
       <div class="cap">같은 신호였던 과거 ${G.n}건의 결과</div></div>` : ""}
-    ${q ? `<div class="box"><h3>지금 <span>뉴욕 ${esc(state.live.et_time)}</span></h3><div class="tiles">
+    ${q ? `<div class="box"><h3>지금 <span>${esc(state.live.et_time)}</span></h3><div class="tiles">
       <div class="tile"><b>${px(q.price)}</b><span>현재가</span></div><div class="tile"><b class="${cls(q.chg)}">${pct(q.chg,1)}</b><span>오늘</span></div>
       <div class="tile"><b style="color:${q.ignite?"var(--up)":"inherit"}">${q.pace.toFixed(1)}배</b><span>거래 속도</span></div></div></div>` : ""}
     <div class="box">
@@ -362,7 +374,7 @@ function openDetail(t){
       <div class="grid3">${T.checks.map(c => `<div class="ck ${c.ok?"ok":""}">${esc(CK[c.key]||c.label)}${c.detail.length<=12?`<small>${esc(c.detail)}</small>`:""}</div>`).join("")}</div></div>
     <div class="box"><h3>가격 눈금</h3>${lad.map(x => `<div class="lad num ${x.now?"now":""}"><span>${x.n}</span><span>${px(x.v)}${x.now?"":` <span class="${cls(x.v/p-1)}" style="margin-left:6px">${pct((x.v/p-1)*100,0)}</span>`}</span></div>`).join("")}</div>
     <div class="box"><h3>몇 주 살까</h3>
-      <div class="kv" style="gap:0 10px"><div style="border:0;padding:0"><span>잃어도 되는 돈 ($)</span><input id="c_risk" type="number" inputmode="decimal" value="50" class="cin"></div>
+      <div class="kv" style="gap:0 10px"><div style="border:0;padding:0"><span>잃어도 되는 돈 (${KR()?"원":"$"})</span><input id="c_risk" type="number" inputmode="decimal" value="${KR()?50000:50}" class="cin"></div>
         <div style="border:0;padding:0"><span>손절 폭 (%)</span><input id="c_stop" type="number" inputmode="decimal" value="10" class="cin"></div></div>
       <div class="tiles" style="margin-top:10px" id="c_out"></div><div class="cap" id="c_warn"></div></div>
     ${exg ? `<details><summary>팔 때 규칙 비교</summary><div class="in">${rulesHtml(exg)}<div class="cap">10거래일 기준 · 수수료 제외</div></div></details>` : ""}
@@ -370,22 +382,22 @@ function openDetail(t){
       <div class="li ${sc.offering?"w":"g"}"><i>${sc.offering?"!":"✓"}</i><span>증자 공시 ${sc.offering ? esc(sc.offering.form)+" · "+esc(sc.offering.date) : "없음"}</span></div>
       <div class="li ${sc.shelf?"w":"g"}"><i>${sc.shelf?"!":"✓"}</i><span>선반등록 ${sc.shelf ? esc(sc.shelf.date) : "없음"}</span></div>
       <div class="li ${sc.insider_buy?"g":""}"><i>${sc.insider_buy?"✓":""}</i><span>내부자 매수 ${sc.insider_buy ? sc.insider_buy+"건 · $"+sc.insider_usd.toLocaleString() : "없음"}</span></div>
-      <div class="cap"><a href="${esc(sc.filings_url)}" target="_blank" rel="noopener">SEC 원문 보기 ›</a></div>` : '<div class="cap" style="margin:0">확인 못 한 종목이에요</div>'}</div></details>
+      <div class="cap"><a href="${esc(sc.filings_url)}" target="_blank" rel="noopener">SEC 원문 보기 ›</a></div>` : '<div class="cap" style="margin:0">${KR() ? "국내 공시는 아직 연결 전이에요" : "확인 못 한 종목이에요"}</div>'}</div></details>
     <details><summary>주식 구조</summary><div class="in"><div class="kv num">
       <div><span>전체 주식</span><b>${it.shares ? big(it.shares)+"주" : "-"}</b></div><div><span>유통 주식</span><b>${it.float ? big(it.float)+"주" : "-"}</b></div>
-      <div><span>유통 비율</span><b>${it.shares && it.float ? Math.min(100, it.float/it.shares*100).toFixed(0)+"%" : "-"}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
+      <div><span>유통 비율</span><b>${it.shares && it.float ? Math.min(100, it.float/it.shares*100).toFixed(0)+"%" : "-"}</b></div><div><span>시가총액</span><b>${money(it.market_cap)}</b></div>
       <div><span>내부자 보유</span><b>${HO && HO.insider!=null ? HO.insider.toFixed(1)+"%" : "-"}</b></div><div><span>기관 보유</span><b>${HO && HO.inst!=null ? Math.min(100, HO.inst).toFixed(1)+"%" : "-"}</b></div>
     </div><div class="cap">유통 주식이 적을수록 같은 거래량에도 크게 움직여요</div></div></details>
     <details><summary>숫자 더 보기</summary><div class="in"><div class="kv num">
-      <div><span>매수세 점수</span><b>${it.score}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
-      <div><span>10일 거래 / 평소</span><b>${m.vol_ratio.toFixed(1)}배</b></div><div><span>하루 거래대금</span><b>$${big(m.dollar10)}</b></div>
+      <div><span>매수세 점수</span><b>${it.score}</b></div><div><span>시가총액</span><b>${money(it.market_cap)}</b></div>
+      <div><span>10일 거래 / 평소</span><b>${m.vol_ratio.toFixed(1)}배</b></div><div><span>하루 거래대금</span><b>${money(m.dollar10)}</b></div>
       <div><span>10일 등락</span><b class="${cls(m.ret10)}">${pct(m.ret10)}</b></div><div><span>20일 등락</span><b class="${cls(m.ret20)}">${pct(m.ret20)}</b></div>
       <div><span>RSI</span><b>${V.rsi.toFixed(0)}</b></div><div><span>하루 변동폭</span><b>${V.atr_pct}%</b></div>
       <div><span>유통 주식</span><b>${it.float?big(it.float):"-"}</b></div><div><span>10일 회전</span><b>${it.turnover10!=null?it.turnover10.toFixed(2)+"회":"-"}</b></div>
       <div><span>장외 거래 비중</span><b>${it.offex?it.offex.recent.toFixed(0)+"%":"-"}</b></div><div><span>시장 대비 (20일)</span><b class="${cls(m.rel20)}">${m.rel20!=null?(m.rel20>0?"+":"")+m.rel20.toFixed(0)+"%p":"-"}</b></div>
     </div></div></details>
     <div class="links"><a href="${tvUrl(it.exchange, it.ticker)}" target="_blank" rel="noopener">차트</a>
-      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(it.ticker.replace(".","-"))}/news" target="_blank" rel="noopener">뉴스</a></div>
+      <a href="${ylink(it,"news")}" target="_blank" rel="noopener">뉴스</a></div>
   </div>`;
   $("#detail").classList.add("on"); $("#detail").scrollTop = 0; history.pushState({d:t}, "");
   $("#back").onclick = () => history.back();
@@ -397,7 +409,7 @@ function openDetail(t){
   const calc = () => { const r = +$("#c_risk").value, st = +$("#c_stop").value;
     if (!(r>0 && st>0)) { $("#c_out").innerHTML = ""; $("#c_warn").textContent = ""; return; }
     const n = Math.floor(r / (p*st/100));
-    $("#c_out").innerHTML = `<div class="tile"><b>${n.toLocaleString()}주</b><span>살 수량</span></div><div class="tile"><b>$${Math.round(n*p).toLocaleString()}</b><span>필요한 돈</span></div><div class="tile"><b>${px(p*(1-st/100))}</b><span>손절 가격</span></div>`;
+    $("#c_out").innerHTML = `<div class="tile"><b>${n.toLocaleString()}주</b><span>살 수량</span></div><div class="tile"><b>${KR() ? won(n*p)+"원" : "$"+Math.round(n*p).toLocaleString()}</b><span>필요한 돈</span></div><div class="tile"><b>${px(p*(1-st/100))}</b><span>손절 가격</span></div>`;
     $("#c_warn").textContent = st < V.atr_pct ? `이 종목은 하루에 ${V.atr_pct}%씩 움직여요 · 손절 폭이 그보다 좁아요` : ""; };
   $("#c_risk").oninput = calc; $("#c_stop").oninput = calc; calc();
 }
@@ -577,8 +589,8 @@ function renderLong(){
     <div class="cap" style="padding:0 20px;margin:0 0 6px">같은 업종끼리 비교한 점수 · 과거 성적 확인은 못 했어요</div>` +
   L.results.map((it,i) => `<button class="card" data-lt="${i}"><div class="row1">
       <div class="ring num" style="--p:${it.score}" data-v="${it.score}"></div>
-      <div class="av">${esc(it.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
-      <div class="pr num"><b>${px(it.price)}</b><span style="color:var(--sub)">$${big(it.market_cap)}</span></div></div>
+      <div class="av">${esc(AV(it))}</div><div class="l"><div class="tk">${esc(TT(it))}</div><div class="nm">${esc(NN(it))}</div></div>
+      <div class="pr num"><b>${px(it.price)}</b><span style="color:var(--sub)">${money(it.market_cap)}</span></div></div>
       <div class="mini">${Object.keys(GN).map(g => `<div><u><b style="width:${it.groups[g]}%"></b></u>${GN[g]}</div>`).join("")}</div>
       <div class="tags"><span class="tag">${esc(sec(it.sector))}</span>${it.oneoff || (it.cautions[0]||"").includes("일시적") ? '<span class="tag warn">이익 일시적일 수 있음</span>' : ""}</div></button>`).join("");
   $$("[data-lt]").forEach(b => b.onclick = () => openLong(+b.dataset.lt));
@@ -588,7 +600,7 @@ function openLong(i){
   state.open = "lt:"+it.ticker;
   $("#detail").innerHTML = `
   <div class="dhead"><button class="back" id="back" aria-label="뒤로">‹</button>
-    <div style="flex:1;min-width:0"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
+    <div style="flex:1;min-width:0"><div class="tk">${esc(TT(it))}</div><div class="nm">${esc(NN(it))}</div></div>
     <div class="ring num" style="--p:${it.score}" data-v="${it.score}"></div></div>
   <div class="dbody">
     <div class="box"><h3>점수 <span>${esc(sec(it.sector))} 안에서 순위</span></h3>
@@ -604,8 +616,8 @@ function openLong(i){
       ${it.factors.map(f => `<tr><td>${esc(f.label)}</td><td><b>${esc(f.text)}</b></td><td>${esc(f.sector_median)}</td><td style="color:${f.pct>=75?"var(--good)":f.pct<=25?"var(--warn)":"inherit"}">${f.pct}</td></tr>`).join("")}</table>
       <div class="cap">순위 100이 업종 최고 · PBR, PER은 낮을수록 높은 순위</div></div></details>
     <div class="links"><a href="${tvUrl(it.exchange, it.ticker)}" target="_blank" rel="noopener">차트</a>
-      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(it.ticker.replace(".","-"))}/financials" target="_blank" rel="noopener">재무제표</a>
-      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(it.ticker.replace(".","-"))}/profile" target="_blank" rel="noopener">사업 내용</a></div>
+      <a href="${ylink(it,"financials")}" target="_blank" rel="noopener">재무제표</a>
+      <a href="${ylink(it,"profile")}" target="_blank" rel="noopener">사업 내용</a></div>
   </div>`;
   $("#detail").classList.add("on"); $("#detail").scrollTop = 0; history.pushState({d:it.ticker}, "");
   $("#back").onclick = () => history.back();
@@ -673,11 +685,14 @@ function render(){ head(); RENDER[state.tab](); }
 function setTab(t){ state.tab = t; $$("nav button").forEach(x => x.classList.toggle("on", x.dataset.tab===t)); render(); window.scrollTo(0,0); }
 $$("nav button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
 $("#helpbtn").onclick = () => setTab("help");
-const getJson = async f => { try { const r = await fetch(`data/${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
+const getJson = async f => { try { const r = await fetch(`data/${KR()?"kr/":""}${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
 async function load(){
   [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors"].map(f => getJson(f+".json")));
-  state.hist = state.hist || []; if (!M()) state.sort = "accum"; render();
+  state.hist = state.hist || []; state.sort = M() ? "pre" : "accum";
+  $$("#mk button").forEach(b => b.classList.toggle("on", b.dataset.mk === MKT)); render();
 }
+$$("#mk button").forEach(b => b.onclick = () => { if (b.dataset.mk === MKT) return; MKT = b.dataset.mk; try { localStorage.setItem("accum-mk", MKT); } catch(e){}
+  state.q = ""; state.open = null; seriesCache.clear && seriesCache.clear(); $("#main").innerHTML = '<div class="empty">불러오는 중</div>'; load(); window.scrollTo(0,0); });
 setInterval(async () => { if (document.hidden) return; const L = await getJson("live.json"); if (!L) return;
   const ch = !state.live || L.generated_at !== state.live.generated_at; state.live = L; head();
   if (ch && !state.open && (state.tab==="live" || (state.tab==="list" && !state.q))) render(); }, 60000);
