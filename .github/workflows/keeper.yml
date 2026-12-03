@@ -31,6 +31,7 @@ jobs:
       - name: 할 일을 판단하며 약 5시간 실행
         env:
           SEC_CONTACT: ${{ vars.SEC_CONTACT }}
+          KEEPER_V: "2"
         run: |
           git config user.name "scanner-bot"
           git config user.email "scanner-bot@users.noreply.github.com"

@@ -2167,6 +2167,10 @@ if __name__ == "__main__":
             run_market()
         elif a.mode == "tick":
             run_tick()
+            # 국내 일정이 생기기 전에 시작된 자동 운영 실행은 미국만 부른다. 그 경우 여기서 국내도 같이 돌린다.
+            if a.market == "us" and not os.environ.get("KEEPER_V"):
+                set_market("kr")
+                run_tick()
         else:
             run()
     except Exception as e:
