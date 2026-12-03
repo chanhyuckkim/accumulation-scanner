@@ -324,6 +324,7 @@ function openDetail(t){
   const it = findItem(t); if (!it) return;
   state.open = t; const vd = verdict(it), AN = state.rs && state.rs.events && state.rs.events.anatomy;
   const m = it.metrics, T = it.tech, V = T.vals, sc = it.sec, q = quote(t), G = gradeOf(it), Mo = M(), p = q ? q.price : it.price;
+  const HO = it.holders && !(it.holders.insider===0 && it.holders.inst===0) ? it.holders : null;
   const lad = [["20일 고점", V.high20],["20일선", V.ma20],["평균단가", V.avwap20],["매물대", V.poc],["60일선", V.ma60]].filter(x => x[1]).map(([n,v]) => ({n, v}))
     .concat([{n:"현재가", v:p, now:1}]).sort((a,b) => b.v - a.v);
   const exg = Mo && Mo.exit_rules && it.pre ? (Mo.exit_rules.find(x => (it.pre.pct>=98) === x.group.includes("98")) || Mo.exit_rules[Mo.exit_rules.length-1]) : null;
@@ -373,7 +374,7 @@ function openDetail(t){
     <details><summary>주식 구조</summary><div class="in"><div class="kv num">
       <div><span>전체 주식</span><b>${it.shares ? big(it.shares)+"주" : "-"}</b></div><div><span>유통 주식</span><b>${it.float ? big(it.float)+"주" : "-"}</b></div>
       <div><span>유통 비율</span><b>${it.shares && it.float ? Math.min(100, it.float/it.shares*100).toFixed(0)+"%" : "-"}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
-      <div><span>내부자 보유</span><b>${it.holders && it.holders.insider!=null ? it.holders.insider.toFixed(1)+"%" : "-"}</b></div><div><span>기관 보유</span><b>${it.holders && it.holders.inst!=null ? it.holders.inst.toFixed(1)+"%" : "-"}</b></div>
+      <div><span>내부자 보유</span><b>${HO && HO.insider!=null ? HO.insider.toFixed(1)+"%" : "-"}</b></div><div><span>기관 보유</span><b>${HO && HO.inst!=null ? Math.min(100, HO.inst).toFixed(1)+"%" : "-"}</b></div>
     </div><div class="cap">유통 주식이 적을수록 같은 거래량에도 크게 움직여요</div></div></details>
     <details><summary>숫자 더 보기</summary><div class="in"><div class="kv num">
       <div><span>매수세 점수</span><b>${it.score}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
