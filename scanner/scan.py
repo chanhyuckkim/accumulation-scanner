@@ -737,6 +737,53 @@ def history_tickers(today):
     return sorted(out)
 
 
+def add_ownership(results, stats):
+    """주식 구조: 전체 주식 수(스크리너), 내부자·기관 보유 비율(야후). 못 받은 항목은 비워 둔다."""
+    try:
+        field = next(iter(tv_probe(["total_shares_outstanding", "total_shares_outstanding_current",
+                                    "total_shares_outstanding_fundamental"])), None)
+        stats["shares_field"] = field
+        if field:
+            rows = tv_scan(["name", field], [{"left": "type", "operation": "equal", "right": "stock"},
+                                             {"left": "exchange", "operation": "in_range", "right": ["NASDAQ", "NYSE", "AMEX"]},
+                                             {"left": "market_cap_basic", "operation": "in_range",
+                                              "right": [CONFIG["min_market_cap"], CONFIG["max_market_cap"]]}])
+            sh = {r["name"]: r[field] for r in rows if r.get(field)}
+            for it in results:
+                if sh.get(it["ticker"]):
+                    it["shares"] = float(sh[it["ticker"]])
+    except Exception as e:
+        stats["shares_err"] = str(e)[:150]
+    ok = 0
+    try:
+        import yfinance as yf
+        for it in results:
+            try:
+                mh = yf.Ticker(yahoo_symbol(it["ticker"])).major_holders
+                vals = {}
+                if mh is not None and len(mh):
+                    if "Value" in mh.columns:                       # 새 형식: 항목 이름이 색인, 값은 0~1
+                        for k, v in mh["Value"].items():
+                            vals[str(k)] = float(v) * 100
+                    else:                                           # 옛 형식: ['12.3%', '% of Shares Held by All Insider']
+                        for a, b in mh.itertuples(index=False):
+                            key = "insidersPercentHeld" if "Insider" in str(b) else \
+                                  "institutionsPercentHeld" if "Institutions" in str(b) and "Float" not in str(b) else None
+                            if key:
+                                vals[key] = float(str(a).replace("%", ""))
+                h = {"insider": vals.get("insidersPercentHeld"), "inst": vals.get("institutionsPercentHeld")}
+                if h["insider"] is not None or h["inst"] is not None:
+                    it["holders"] = {k: (round(v, 1) if v is not None else None) for k, v in h.items()}
+                    ok += 1
+            except Exception as e:
+                stats.setdefault("holders_err", str(e)[:150])
+            time.sleep(0.2)
+    except Exception as e:
+        stats["holders_err"] = str(e)[:150]
+    stats["holders_ok"] = ok
+    log(f"[주식 구조] 전체 주식 수 {sum(1 for it in results if it.get('shares'))}개, 보유 비율 {ok}개")
+
+
 def read_json(name):
     p = DATA_DIR / name
     try:
@@ -883,8 +930,9 @@ def run():
         if (read_json(f) or {}).get("demo"):
             (DATA_DIR / f).unlink()
 
-    save_latest(results, scan_date, {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)},
-                model=model)
+    stats = {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)}
+    add_ownership(results, stats)
+    save_latest(results, scan_date, stats, model=model)
     update_history(results, bars, scan_date)
     log(f"완료: {scan_date} 기준 {len(results)}개 저장")
     for it in results[:10]:

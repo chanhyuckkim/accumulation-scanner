@@ -3,148 +3,174 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1012" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17171c" media="(prefers-color-scheme: dark)">
 <title>매집 스캐너</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
+@font-face{font-family:"Pretendard";src:url("fonts/Pretendard.woff2") format("woff2");font-weight:100 900;font-display:swap}
 :root{
-  --bg:#f4f5f7; --panel:#fff; --panel2:#f1f3f5; --line:#eceef1; --grid:#eef0f3;
-  --text:#17191c; --sub:#6f7785; --dim:#9aa1ac;
-  --up:#ee3f4d; --down:#2f7df6; --accent:#2f7df6; --accent-soft:#e9f2ff;
-  --good:#0aa868; --good-soft:#e3f6ee; --bad:#ee3f4d; --bad-soft:#fdeaec; --warn:#f08a00; --warn-soft:#fff2df;
-  --ma:#f08a00; --ma5:#0aa868; --ma60:#00a3b4; --ma120:#9aa1ac; --avwap:#e5484d; --obv:#8b5cf6; --mute-bar:#d5d9de; --hl:rgba(47,125,246,.07);
+  --bg:#fff; --band:#f2f4f6; --panel:#fff; --panel2:#f2f4f6; --press:#f2f4f6; --line:#f2f4f6; --grid:#f2f4f6;
+  --text:#191f28; --sub:#4e5968; --dim:#8b95a1; --faint:#b0b8c1;
+  --up:#f04452; --down:#3182f6; --accent:#3182f6; --accent-soft:#e8f3ff;
+  --good:#03b26c; --good-soft:#e6f7ef; --bad:#f04452; --bad-soft:#feecee; --warn:#fe9800; --warn-soft:#fff3e0;
+  --ma:#fe9800; --ma5:#03b26c; --ma60:#00a3b4; --ma120:#8b95a1; --avwap:#e5484d; --obv:#8b5cf6; --mute-bar:#d1d6db; --hl:rgba(49,130,246,.07);
 }
 @media (prefers-color-scheme: dark){:root{
-  --bg:#0f1012; --panel:#191b1f; --panel2:#24272c; --line:#272a30; --grid:#24272c;
-  --text:#f1f3f5; --sub:#a0a7b2; --dim:#767d88;
-  --up:#f5606b; --down:#5a9bff; --accent:#5a9bff; --accent-soft:#1b2b44;
-  --good:#2fc98f; --good-soft:#15332a; --bad:#f5606b; --bad-soft:#3a1c20; --warn:#ffac33; --warn-soft:#3a2c14;
-  --ma:#ffac33; --obv:#a78bfa; --mute-bar:#3a3e46; --hl:rgba(90,155,255,.10);
+  --bg:#17171c; --band:#101013; --panel:#17171c; --panel2:#2c2c35; --press:#22222a; --line:#2c2c35; --grid:#2c2c35;
+  --text:#fff; --sub:#c3c3c6; --dim:#9e9ea4; --faint:#62626d;
+  --up:#f04452; --down:#4593fc; --accent:#4593fc; --accent-soft:#202c40;
+  --good:#15c47e; --good-soft:#17332a; --bad:#f66570; --bad-soft:#3c2024; --warn:#ffa927; --warn-soft:#3a2d17;
+  --ma:#ffa927; --obv:#a78bfa; --mute-bar:#4d4d59; --hl:rgba(69,147,252,.10);
 }}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);
-  font-family:"Pretendard",-apple-system,"SF Pro Text","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;
-  font-size:15px;line-height:1.4;letter-spacing:-.2px;-webkit-font-smoothing:antialiased}
+  font-family:"Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;
+  font-size:15px;line-height:1.45;letter-spacing:-.01em;-webkit-font-smoothing:antialiased;word-break:keep-all}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;letter-spacing:inherit;padding:0}
 a{color:var(--accent);text-decoration:none}
 .num{font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.down{color:var(--down)}
-header{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 16px) 18px 8px;max-width:720px;margin:0 auto}
-h1{margin:0;font-size:21px;font-weight:800;letter-spacing:-.5px;flex:1}
-.dot{font-size:12.5px;font-weight:600;color:var(--sub);display:flex;align-items:center;gap:5px}
-.dot i{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 18px) 20px 6px;max-width:720px;margin:0 auto}
+h1{margin:0;font-size:22px;font-weight:700;letter-spacing:-.03em;flex:1}
+.dot{font-size:13px;font-weight:500;color:var(--dim);display:flex;align-items:center;gap:6px}
+.dot i{width:6px;height:6px;border-radius:50%;background:var(--faint)}
 .dot.live{color:var(--good)}.dot.live i{background:var(--good);animation:bl 1.6s infinite}
 @keyframes bl{50%{opacity:.25}}
-.qbtn{width:30px;height:30px;border-radius:50%;background:var(--panel);color:var(--sub);font-weight:700}
-main{padding:6px 14px calc(env(safe-area-inset-bottom) + 92px);max-width:720px;margin:0 auto}
-nav{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;background:var(--panel);border-top:1px solid var(--line);
-  padding:6px 6px calc(env(safe-area-inset-bottom) + 6px)}
-nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;color:var(--dim);font-size:11px;font-weight:600}
-nav button svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.qbtn{width:28px;height:28px;border-radius:50%;background:var(--panel2);color:var(--dim);font-weight:600;font-size:14px}
+main{padding:4px 0 calc(env(safe-area-inset-bottom) + 84px);max-width:720px;margin:0 auto}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;background:var(--bg);border-top:1px solid var(--line);
+  padding:4px 8px calc(env(safe-area-inset-bottom) + 4px)}
+nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0 6px;color:var(--faint);font-size:11px;font-weight:500;transition:color .15s}
+nav button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 nav button.on{color:var(--text)}
-.seg{display:flex;background:var(--panel2);border-radius:13px;padding:3px;margin-bottom:10px}
-.seg button{flex:1;padding:8px 0;border-radius:10px;color:var(--sub);font-size:13.5px;font-weight:700}
-.seg button.on{background:var(--panel);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.08)}
-.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;scrollbar-width:none}
+/* 글자 탭 */
+.seg{display:flex;gap:18px;padding:0 20px;margin:6px 0 2px;border-bottom:1px solid var(--line)}
+.seg button{padding:10px 0 11px;color:var(--dim);font-size:16px;font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s}
+.seg button.on{color:var(--text);border-color:var(--text)}
+.box .seg{padding:0;gap:16px}.box .seg button{font-size:14.5px;padding:8px 0 9px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:12px 20px 4px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
-.chip{flex:none;padding:7px 13px;border-radius:999px;background:var(--panel);color:var(--sub);font-size:13px;font-weight:600}
-.chip.on{background:var(--text);color:var(--panel)}
-.box{background:var(--panel);border-radius:20px;padding:16px;margin-bottom:10px}
-.box h3{margin:0 0 12px;font-size:15.5px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
-.box h3 span{font-size:12.5px;color:var(--sub);font-weight:600}
-.cap{font-size:12px;color:var(--dim);margin-top:8px}
+.chip{flex:none;padding:7px 12px;border-radius:8px;background:var(--panel2);color:var(--sub);font-size:13.5px;font-weight:500;transition:background .15s}
+.chip.on{background:var(--text);color:var(--bg);font-weight:600}
+/* 구역 */
+.box{padding:22px 20px;border-top:10px solid var(--band)}
+main > .box:first-child, main > .seg + .box, .dbody > .box:first-child{border-top:0}
+.box h3{margin:0 0 14px;font-size:18px;font-weight:700;letter-spacing:-.02em;display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.box h3 span{font-size:13px;color:var(--dim);font-weight:500}
+.cap{font-size:12.5px;color:var(--dim);margin-top:12px}
 .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.tile{background:var(--panel2);border-radius:14px;padding:11px 6px;text-align:center}
-.tile b{display:block;font-size:20px;font-weight:800;letter-spacing:-.5px}
-.tile span{display:block;font-size:11.5px;color:var(--sub);margin-top:1px}
-.tile em{display:block;font-style:normal;font-size:10.5px;color:var(--dim);margin-top:2px}
-.strip{width:100%;text-align:left;display:block}
-.card{display:block;width:100%;text-align:left;background:var(--panel);border-radius:20px;padding:15px 16px;margin-bottom:9px;transition:transform .12s}
-.card:active{transform:scale(.985)}
-.row1{display:flex;align-items:center;gap:10px}
+.tile{display:flex;flex-direction:column}
+.tile span{order:-1;font-size:12.5px;color:var(--dim);margin-bottom:2px}
+.tile b{font-size:22px;font-weight:700;letter-spacing:-.03em;line-height:1.25}
+.tile em{font-style:normal;font-size:11.5px;color:var(--faint);margin-top:2px}
+.strip{width:100%;text-align:left;display:block;border-top:0 !important;padding-top:18px;padding-bottom:6px}
+/* 목록 줄 */
+.card{display:block;width:100%;text-align:left;padding:13px 20px;transition:background .12s}
+.card:active{background:var(--press)}
+.row1{display:flex;align-items:center;gap:12px}
 .row1 .l{flex:1;min-width:0}
-.tk{font-size:18px;font-weight:800;letter-spacing:-.2px}
-.nm{color:var(--sub);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.av{flex:none;width:40px;height:40px;border-radius:50%;background:var(--panel2);color:var(--sub);display:grid;place-items:center;font-size:12.5px;font-weight:700;letter-spacing:0}
+.tk{font-size:16px;font-weight:600;letter-spacing:-.01em}
+.nm{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pr{text-align:right;white-space:nowrap}
-.pr b{display:block;font-size:16px;font-weight:700}
-.pr span{font-size:13px;font-weight:600}
-.card canvas{width:100%;height:38px;margin-top:10px;display:block}
-.tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
-.tag{font-size:12px;padding:4px 9px;border-radius:8px;background:var(--panel2);color:var(--sub);font-weight:600}
+.pr b{display:block;font-size:16px;font-weight:600}
+.pr span{font-size:13px;font-weight:500}
+.card canvas{display:none}
+.card .tags{margin:3px 0 0 52px;gap:0 8px}
+.card .tag{background:none !important;padding:0;font-size:12.5px;font-weight:500;color:var(--dim)}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+.tag{font-size:13px;padding:5px 10px;border-radius:8px;background:var(--panel2);color:var(--sub);font-weight:500}
 .tag.good{background:var(--good-soft);color:var(--good)}.tag.bad{background:var(--bad-soft);color:var(--bad)}
 .tag.warn{background:var(--warn-soft);color:var(--warn)}.tag.blue{background:var(--accent-soft);color:var(--accent)}
-.tag.fire{background:var(--up);color:#fff}
-.sig{display:inline-flex;align-items:flex-end;gap:2.5px;vertical-align:-2px;margin-right:6px}
-.sig i{width:5px;border-radius:2px;background:var(--mute-bar)}
-.sig i:nth-child(1){height:8px}.sig i:nth-child(2){height:12px}.sig i:nth-child(3){height:16px}
+.tag.fire{background:var(--bad-soft);color:var(--up)}
+.v-shot{color:var(--up) !important;font-weight:600 !important}.v-watch{color:var(--accent) !important;font-weight:600 !important}
+.v-weak{color:var(--dim) !important}.v-avoid{color:var(--warn) !important;font-weight:600 !important}.v-ran{color:var(--obv) !important;font-weight:600 !important}
+.sig{display:inline-flex;align-items:flex-end;gap:2px;vertical-align:-1px;margin-right:5px}
+.sig i{width:4px;border-radius:1.5px;background:var(--mute-bar)}
+.sig i:nth-child(1){height:6px}.sig i:nth-child(2){height:9px}.sig i:nth-child(3){height:12px}
 .sig.s1 i:nth-child(-n+1),.sig.s2 i:nth-child(-n+2),.sig.s3 i{background:var(--accent)}
-.sigl{font-size:13px;font-weight:700;color:var(--accent)}
+.sigl{font-size:12.5px;font-weight:500;color:var(--accent)}
 .sigl.off{color:var(--dim)}
-.empty{color:var(--sub);text-align:center;padding:56px 10px}
-input.search{width:100%;background:var(--panel);border:0;border-radius:13px;color:var(--text);padding:11px 14px;font:inherit;outline:none;margin-bottom:10px}
-input.search::placeholder{color:var(--dim)}
+.box h3 .sig i{width:5px}.box h3 .sig i:nth-child(1){height:8px}.box h3 .sig i:nth-child(2){height:12px}.box h3 .sig i:nth-child(3){height:16px}
+.box h3 .sigl{font-size:18px;font-weight:700;color:var(--text)}
+.empty{color:var(--dim);text-align:center;padding:48px 20px;font-size:14.5px}
+input.search{display:block;width:calc(100% - 40px);margin:8px 20px 6px;background:var(--panel2);border:0;border-radius:12px;color:var(--text);padding:12px 14px;font:inherit;outline:none}
+input.search::placeholder{color:var(--faint)}
+.lhead{padding:22px 20px 6px;font-size:18px;font-weight:700;letter-spacing:-.02em;display:flex;justify-content:space-between;align-items:baseline;border-top:10px solid var(--band)}
+.lhead.first{border-top:0}
+.lhead span{font-size:13px;color:var(--dim);font-weight:500}
 /* 상세 */
 #detail{position:fixed;inset:0;z-index:20;background:var(--bg);overflow-y:auto;display:none}
-#detail.on{display:block}
-.dhead{position:sticky;top:0;background:var(--bg);z-index:2;display:flex;align-items:center;gap:6px;
-  padding:calc(env(safe-area-inset-top) + 10px) 14px 10px}
-.back{font-size:30px;line-height:1;padding:0 10px 4px 2px}
-.dbody{padding:2px 14px 60px;max-width:720px;margin:0 auto}
-.li{display:flex;gap:9px;align-items:flex-start;padding:8px 0;font-size:14px;border-bottom:1px solid var(--line)}
-.li:last-child{border:0;padding-bottom:0}.li:first-child{padding-top:0}
-.li i{flex:none;width:18px;height:18px;border-radius:50%;font-style:normal;font-size:11px;font-weight:800;display:grid;place-items:center;margin-top:1px}
+#detail.on{display:block;animation:slide .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes slide{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion: reduce){#detail.on{animation:none}}
+.dhead{position:sticky;top:0;background:var(--bg);z-index:2;display:flex;align-items:center;gap:8px;
+  padding:calc(env(safe-area-inset-top) + 10px) 20px 10px 12px}
+.back{font-size:30px;line-height:1;padding:0 8px 4px 6px;font-weight:300}
+.dbody{padding:0 0 70px;max-width:720px;margin:0 auto}
+.verdict{padding:14px 20px 4px}
+.verdict b{display:block;font-size:26px;font-weight:700;letter-spacing:-.04em;line-height:1.25}
+.verdict span{font-size:14px;color:var(--dim)}
+.li{display:flex;gap:10px;align-items:flex-start;padding:9px 0;font-size:15px;color:var(--sub)}
+.li i{flex:none;width:18px;height:18px;border-radius:50%;font-style:normal;font-size:11px;font-weight:700;display:grid;place-items:center;margin-top:2px}
 .li.g i{background:var(--good-soft);color:var(--good)}.li.w i{background:var(--warn-soft);color:var(--warn)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
-.ck{border-radius:11px;padding:8px 6px;text-align:center;font-size:12px;font-weight:600;background:var(--panel2);color:var(--dim)}
-.ck.ok{background:var(--good-soft);color:var(--good)}
-.ck small{display:block;font-weight:500;font-size:10.5px;opacity:.85;margin-top:1px}
-.lad{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;font-size:13.5px}
-.lad.now{background:var(--text);color:var(--panel);font-weight:700}
-.lad span:last-child{font-weight:600}
-.toggles{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px}
-.tg{padding:5px 9px;border-radius:8px;font-size:12px;font-weight:600;color:var(--dim);background:var(--panel2)}
+.ck{border-radius:10px;padding:10px 6px;text-align:center;font-size:13px;font-weight:500;background:var(--panel2);color:var(--faint)}
+.ck.ok{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.ck small{display:block;font-weight:400;font-size:11px;opacity:.85;margin-top:1px}
+.lad{display:flex;justify-content:space-between;align-items:center;padding:10px 0;font-size:15px;color:var(--sub)}
+.lad.now{color:var(--text);font-weight:700}
+.lad.now span:first-child::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);margin-right:8px;vertical-align:2px}
+.lad span:last-child{font-weight:600;color:var(--text)}
+.toggles{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 10px}
+.tg{padding:6px 10px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--faint);background:var(--panel2)}
 .tg.on{color:var(--text)}
-.tg i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;background:var(--mute-bar)}
-.readout{font-size:12px;color:var(--sub);min-height:32px;margin-bottom:4px}
+.tg i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:5px;background:var(--mute-bar);vertical-align:1px}
+.readout{font-size:12.5px;color:var(--dim);min-height:34px;margin-bottom:4px}
 .readout b{color:var(--text);font-weight:600}
 .chartwrap{touch-action:pan-y}.chartwrap canvas{width:100%;display:block}
-.hb{display:grid;grid-template-columns:104px 1fr 50px;gap:8px;align-items:center;font-size:13px;margin:9px 0}
-.hb .t{height:9px;border-radius:5px;background:var(--panel2);overflow:hidden}
-.hb .f{height:100%;border-radius:5px;background:var(--accent)}
+.hb{display:grid;grid-template-columns:108px 1fr 46px;gap:10px;align-items:center;font-size:14px;margin:12px 0;color:var(--sub)}
+.hb .t{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden}
+.hb .f{height:100%;border-radius:4px;background:var(--accent)}
 .hb .f.gray{background:var(--mute-bar)}
-.hb b{text-align:right;font-weight:700}
-details{margin-bottom:10px;background:var(--panel);border-radius:20px;padding:0 16px}
-details summary{list-style:none;padding:15px 0;font-size:15px;font-weight:700;display:flex;justify-content:space-between;cursor:pointer}
+.hb b{text-align:right;font-weight:600;color:var(--text)}
+details{border-top:10px solid var(--band);padding:0 20px}
+details + details{border-top:1px solid var(--line)}
+details summary{list-style:none;padding:18px 0;font-size:16px;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:pointer}
 details summary::-webkit-details-marker{display:none}
-details summary::after{content:"＋";color:var(--dim);font-weight:500}
-details[open] summary::after{content:"－"}
-details .in{padding-bottom:16px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:9px 3px;border-bottom:1px solid var(--line);text-align:right}
+details summary::after{content:"";width:8px;height:8px;border-right:1.8px solid var(--faint);border-bottom:1.8px solid var(--faint);transform:rotate(45deg);margin:0 4px 4px 12px;transition:transform .15s;flex:none}
+details[open] summary::after{transform:rotate(-135deg);margin-bottom:-2px}
+details .in{padding-bottom:20px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:11px 3px;border-bottom:1px solid var(--line);text-align:right}
 tr:last-child td{border-bottom:0}
-th:first-child,td:first-child{text-align:left}
-th{color:var(--dim);font-weight:500;font-size:11.5px}
-td small{color:var(--dim);font-size:11px}
-.kv{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
-.kv div{padding:9px 0;border-bottom:1px solid var(--line)}
-.kv span{display:block;color:var(--dim);font-size:11.5px}.kv b{font-size:15px;font-weight:600}
-.cin{width:100%;border:0;background:var(--panel2);border-radius:10px;color:var(--text);font:inherit;font-size:17px;font-weight:700;padding:9px 11px;outline:none;margin-top:4px}
-.links{display:flex;gap:8px;margin-top:4px}
-.links a{flex:1;text-align:center;padding:13px 6px;border-radius:14px;background:var(--panel);color:var(--text);font-size:13.5px;font-weight:600}
-.ring{--p:50;width:50px;height:50px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:800;font-size:16px;
+th:first-child,td:first-child{text-align:left;color:var(--sub)}
+th{color:var(--dim);font-weight:400;font-size:12.5px}
+td small{color:var(--dim);font-size:12px}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
+.kv div{padding:10px 0}
+.kv span{display:block;color:var(--dim);font-size:12.5px}.kv b{font-size:16px;font-weight:600}
+.cin{width:100%;border:0;background:var(--panel2);border-radius:12px;color:var(--text);font:inherit;font-size:17px;font-weight:600;padding:12px 14px;outline:none;margin-top:6px}
+.links{display:flex;gap:8px;padding:20px 20px 0;border-top:10px solid var(--band)}
+.links a{flex:1;text-align:center;padding:15px 6px;border-radius:14px;background:var(--panel2);color:var(--sub);font-size:15px;font-weight:600;transition:transform .12s}
+.links a:first-child{background:var(--accent);color:#fff}
+.links a:active{transform:scale(.97)}
+.ring{--p:50;width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;font-size:13px;
   background:conic-gradient(var(--accent) calc(var(--p)*1%), var(--panel2) 0)}
-.ring::before{content:attr(data-v);width:38px;height:38px;border-radius:50%;background:var(--panel);display:grid;place-items:center}
-.mini{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:11px}
-.mini div{font-size:11px;color:var(--sub);text-align:center}
-.mini u{display:block;height:5px;border-radius:3px;background:var(--panel2);margin-bottom:4px;overflow:hidden;text-decoration:none}
-.mini u b{display:block;height:100%;background:var(--accent);border-radius:3px}
+.ring::before{content:attr(data-v);width:31px;height:31px;border-radius:50%;background:var(--bg);display:grid;place-items:center}
+.card:active .ring::before{background:var(--press)}
+.mini{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0 0 52px}
+.mini div{font-size:11.5px;color:var(--dim)}
+.mini u{display:block;height:4px;border-radius:2px;background:var(--panel2);margin-bottom:4px;overflow:hidden;text-decoration:none}
+.mini u b{display:block;height:100%;background:var(--accent);border-radius:2px}
 .sx{display:flex;align-items:center;gap:10px}
-.sx .l{flex:1;min-width:0}.sx .l b{font-size:15px;font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sx .l small{color:var(--sub);font-size:12px}
-.sx .r{font-size:19px;font-weight:800}
-.foot{text-align:center;color:var(--dim);font-size:11.5px;padding:10px 0 0}
+.sx .l{flex:1;min-width:0}.sx .l b{font-size:16px;font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sx .l small{color:var(--dim);font-size:13px;font-weight:400}
+.sx .r{font-size:17px;font-weight:700}
+.sxl details{border-top:0}.sxl details + details{border-top:1px solid var(--line)}
+.foot{text-align:center;color:var(--faint);font-size:12px;padding:22px 20px 0}
 </style>
 </head>
 <body>
@@ -189,7 +215,7 @@ const hotQ = t => { const h = state.live && (state.live.hot.find(x => x.ticker==
 const quote = t => liveFresh() ? (state.live.quotes[t] || hotQ(t)) : null;
 const findItem = t => (state.data && state.data.results.find(x => x.ticker===t)) || (state.live && state.live.details && state.live.details[t]) || null;
 /* 판정: 신호 세기 + 지금 거래 속도 + 위험 표시 */
-const VD = {ran:["이미 급등 중","var(--obv)","#fff"], shot:["한 방 노려볼 자리","var(--up)","#fff"], watch:["지켜볼 만함","var(--accent)","#fff"], weak:["근거 약함","var(--panel2)","var(--sub)"], avoid:["피할 자리","var(--warn)","#fff"]};
+const VD = {ran:["이미 급등 중","var(--obv)"], shot:["한 방 노려볼 자리","var(--up)"], watch:["지켜볼 만함","var(--accent)"], weak:["근거 약함","var(--dim)"], avoid:["피할 자리","var(--warn)"]};
 function verdict(it){
   if (!it || !it.pre) return null;
   const q = quote(it.ticker), chg = q ? q.chg : it.metrics.day_chg;
@@ -200,7 +226,7 @@ function verdict(it){
   if (it.pre.pct >= 95) return {k:"watch", why: it.pre.pct>=98 ? "신호 강함 · 거래는 아직" : "신호 보통"};
   return {k:"weak", why:"신호 약함"};
 }
-const vChip = it => { const v = verdict(it); return v ? `<span class="tag" style="background:${VD[v.k][1]};color:${VD[v.k][2]}">${VD[v.k][0]}</span>` : ""; };
+const vChip = it => { const v = verdict(it); return v ? `<span class="tag v-${v.k}">${VD[v.k][0]}</span>` : ""; };
 
 function marketOpen(){   // 뉴욕 평일 9:30~16:00 (휴장일은 구분하지 못함)
   const p = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York", weekday:"short", hour:"2-digit", minute:"2-digit", hour12:false}).formatToParts(new Date());
@@ -245,10 +271,10 @@ function renderList(){
   if (!rows.length) h += '<div class="empty">해당 종목이 없어요</div>';
   rows.forEach(it => { const lq = quote(it.ticker), p = lq ? lq.price : it.price, ch = lq ? lq.chg : it.metrics.day_chg;
     h += `<button class="card" data-t="${esc(it.ticker)}"><div class="row1">
-      <div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
+      <div class="av">${esc(it.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
       <div class="pr num"><b>${px(p)}</b><span class="${cls(ch)}">${pct(ch,1)}</span></div></div>
       <canvas data-spark="${esc(it.ticker)}"></canvas>
-      <div class="tags">${pre ? `${vChip(it)}<span style="margin:0 4px">${sigHtml(it)}</span>` : `<span class="tag blue">매수세 ${it.score}점</span>`}${riskTags(it, pre?1:2)}</div></button>`; });
+      <div class="tags">${pre ? `${vChip(it)}<span>${sigHtml(it)}</span>` : `<span class="tag v-watch">매수세 ${it.score}점</span>`}${riskTags(it, pre?1:2)}</div></button>`; });
   $("#main").innerHTML = h;
   rows.forEach(it => spark(document.querySelector(`canvas[data-spark="${CSS.escape(it.ticker)}"]`), it));
   $("#q").oninput = e => { state.q = e.target.value; const pos = e.target.selectionStart; renderList(); const n=$("#q"); n.focus(); n.setSelectionRange(pos,pos); };
@@ -266,20 +292,20 @@ function renderLive(){
   const inList = t => findItem(t);
   const row = x => { const it = inList(x.ticker);
     return `<button class="card" ${it ? `data-open="${esc(x.ticker)}"` : `data-href="${esc(tvUrl(x.exchange, x.ticker))}"`}><div class="row1">
-      <div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
+      <div class="av">${esc(x.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
       <div class="pr num"><b style="color:var(--accent)">${x.pace.toFixed(1)}배</b><span class="${cls(x.chg)}">${px(x.price)} ${pct(x.chg,1)}</span></div></div>
-      ${it && it.pre ? `<div class="tags">${vChip(it)}<span style="margin-left:4px">${sigHtml(it)}</span></div>` : ""}</button>`; };
+      ${it && it.pre ? `<div class="tags">${vChip(it)}<span>${sigHtml(it)}</span></div>` : ""}</button>`; };
   const rowUp = x => { const it = inList(x.ticker);
     return `<button class="card" ${it ? `data-open="${esc(x.ticker)}"` : `data-href="${esc(tvUrl(x.exchange, x.ticker))}"`}><div class="row1">
-      <div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
+      <div class="av">${esc(x.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(x.ticker)}</div><div class="nm">${esc(x.name||"")}</div></div>
       <div class="pr num"><b class="up">${pct(x.chg,0)}</b><span style="color:var(--sub)">${px(x.price)} · 거래 ${x.pace.toFixed(1)}배</span></div></div>
       ${it && it.pre ? `<div class="tags">${vChip(it)}${riskTags(it,2)}</div>` : ""}</button>`; };
   const mine = (state.data ? state.data.results : []).filter(it => L.quotes[it.ticker] && L.quotes[it.ticker].ignite)
       .map(it => ({ticker:it.ticker, name:it.name, exchange:it.exchange, ...L.quotes[it.ticker]})).sort((a,b) => b.pace-a.pace);
-  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="box" style="color:var(--sub);font-size:13.5px">${marketOpen() ? "갱신이 멈췄어요" : "장이 닫혀 있어요"} · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
-    <div class="box" style="padding-bottom:6px"><h3>내 후보 중 거래 붙는 종목 <span>${mine.length}</span></h3></div>
+  $("#main").innerHTML = `${liveFresh() ? "" : `<div class="cap" style="padding:0 20px;margin:6px 0 0">${marketOpen() ? "갱신이 멈췄어요" : "장이 닫혀 있어요"} · 마지막 ${esc(L.et_time)} (뉴욕)</div>`}
+    <div class="lhead first">내 후보 중 거래 붙는 종목 <span>${mine.length}</span></div>
     ${mine.length ? mine.map(row).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>'}
-    <div class="seg" style="margin-top:16px"><button data-lv="quiet" class="${state.lv!=="up"?"on":""}">덜 오른 종목 ${L.hot.length}</button><button data-lv="up" class="${state.lv==="up"?"on":""}">오르는 종목 ${(L.gainers||[]).length}</button></div>
+    <div style="border-top:10px solid var(--band);margin-top:10px"></div><div class="seg"><button data-lv="quiet" class="${state.lv!=="up"?"on":""}">덜 오른 종목 ${L.hot.length}</button><button data-lv="up" class="${state.lv==="up"?"on":""}">오르는 종목 ${(L.gainers||[]).length}</button></div>
     ${state.lv==="up" ? ((L.gainers||[]).length ? L.gainers.map(rowUp).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>')
                       : (L.hot.length ? L.hot.map(row).join("") : '<div class="empty" style="padding:18px">지금은 없어요</div>')}
     <div class="foot">배수 = 이 시각 평소 거래량 대비 · 시세 최대 15분 지연 · 소형주만</div>`;
@@ -306,8 +332,7 @@ function openDetail(t){
     <div style="flex:1;min-width:0"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
     <div class="pr num"><b>${px(p)}</b><span class="${cls(q?q.chg:m.day_chg)}">${pct(q?q.chg:m.day_chg,1)}</span></div></div>
   <div class="dbody">
-    ${vd ? `<div class="box" style="background:${VD[vd.k][1]};color:${VD[vd.k][2]}"><div style="font-size:21px;font-weight:800;letter-spacing:-.5px">${VD[vd.k][0]}</div>
-      <div style="font-size:13px;opacity:.9;margin-top:2px">${esc(vd.why)}${it.est?" · 장중 추정":""}</div></div>` : ""}
+    ${vd ? `<div class="verdict"><b style="color:${VD[vd.k][1]}">${VD[vd.k][0]}</b><span>${esc(vd.why)}${it.est?" · 장중 추정":""}</span></div>` : ""}
     ${vd && vd.k==="ran" && AN ? `<div class="box"><h3>급등한 뒤에는 <span>과거 ${state.rs.events.n_events}건</span></h3><div class="tiles">
       <div class="tile"><b class="${cls(AN.next1_median)}">${pct(AN.next1_median,1)}</b><span>다음 날 보통</span><em>오른 비율 ${Math.round(AN.next1_up_share)}%</em></div>
       <div class="tile"><b class="${cls(AN.next5_median)}">${pct(AN.next5_median,1)}</b><span>5일 뒤 보통</span><em>오른 비율 ${Math.round(AN.next5_up_share)}%</em></div>
@@ -323,12 +348,12 @@ function openDetail(t){
       <div class="tile"><b>${px(q.price)}</b><span>현재가</span></div><div class="tile"><b class="${cls(q.chg)}">${pct(q.chg,1)}</b><span>오늘</span></div>
       <div class="tile"><b style="color:${q.ignite?"var(--up)":"inherit"}">${q.pace.toFixed(1)}배</b><span>거래 속도</span></div></div></div>` : ""}
     <div class="box">
-      <div class="seg" style="margin-bottom:8px">${[30,60,120].map(r => `<button data-r="${r}" class="${state.range===r?"on":""}">${r}일</button>`).join("")}</div>
+      <div class="seg">${[30,60,120].map(r => `<button data-r="${r}" class="${state.range===r?"on":""}">${r}일</button>`).join("")}</div>
       <div class="toggles">${[["ma20","20일선","--ma"],["avwap","평균단가","--avwap"],["ma5","5일선","--ma5"],["ma60","60일선","--ma60"],["ma120","120일선","--ma120"],["bb","볼린저","--dim"],["vp","매물대","--mute-bar"]]
         .map(([k,l,c]) => `<button class="tg ${state.ov[k]?"on":""}" data-ov="${k}"><i style="${state.ov[k]?`background:var(${c})`:""}" data-c="${c}"></i>${l}</button>`).join("")}</div>
       <div class="readout num" id="ro"></div>
       <div class="chartwrap"><canvas id="chart"></canvas></div>
-      <div class="seg" style="margin:8px 0 0">${[["obv","OBV"],["rsi","RSI"],["macd","MACD"]].map(([k,l]) => `<button data-sub="${k}" class="${state.sub===k?"on":""}">${l}</button>`).join("")}</div>
+      <div class="seg" style="margin-top:10px;border-bottom:0">${[["obv","OBV"],["rsi","RSI"],["macd","MACD"]].map(([k,l]) => `<button data-sub="${k}" class="${state.sub===k?"on":""}">${l}</button>`).join("")}</div>
     </div>
     ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.slice(0,6).map(r => `<div class="li g"><i>✓</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     ${it.cautions.length ? `<div class="box"><h3>조심할 점</h3>${it.cautions.slice(0,6).map(r => `<div class="li w"><i>!</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
@@ -345,6 +370,11 @@ function openDetail(t){
       <div class="li ${sc.shelf?"w":"g"}"><i>${sc.shelf?"!":"✓"}</i><span>선반등록 ${sc.shelf ? esc(sc.shelf.date) : "없음"}</span></div>
       <div class="li ${sc.insider_buy?"g":""}"><i>${sc.insider_buy?"✓":""}</i><span>내부자 매수 ${sc.insider_buy ? sc.insider_buy+"건 · $"+sc.insider_usd.toLocaleString() : "없음"}</span></div>
       <div class="cap"><a href="${esc(sc.filings_url)}" target="_blank" rel="noopener">SEC 원문 보기 ›</a></div>` : '<div class="cap" style="margin:0">확인 못 한 종목이에요</div>'}</div></details>
+    <details><summary>주식 구조</summary><div class="in"><div class="kv num">
+      <div><span>전체 주식</span><b>${it.shares ? big(it.shares)+"주" : "-"}</b></div><div><span>유통 주식</span><b>${it.float ? big(it.float)+"주" : "-"}</b></div>
+      <div><span>유통 비율</span><b>${it.shares && it.float ? Math.min(100, it.float/it.shares*100).toFixed(0)+"%" : "-"}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
+      <div><span>내부자 보유</span><b>${it.holders && it.holders.insider!=null ? it.holders.insider.toFixed(1)+"%" : "-"}</b></div><div><span>기관 보유</span><b>${it.holders && it.holders.inst!=null ? it.holders.inst.toFixed(1)+"%" : "-"}</b></div>
+    </div><div class="cap">유통 주식이 적을수록 같은 거래량에도 크게 움직여요</div></div></details>
     <details><summary>숫자 더 보기</summary><div class="in"><div class="kv num">
       <div><span>매수세 점수</span><b>${it.score}</b></div><div><span>시가총액</span><b>$${big(it.market_cap)}</b></div>
       <div><span>10일 거래 / 평소</span><b>${m.vol_ratio.toFixed(1)}배</b></div><div><span>하루 거래대금</span><b>$${big(m.dollar10)}</b></div>
@@ -542,11 +572,11 @@ const GN = {quality:"수익성", growth:"성장", value:"가격", safety:"안전
 function renderLong(){
   const L = state.lt;
   if (!L || !L.results.length){ $("#main").innerHTML = '<div class="empty">아직 데이터가 없어요</div>'; return; }
-  $("#main").innerHTML = `<div class="box"><h3>덜 알려진 흑자 기업 <span>${L.results.length} / ${L.universe.toLocaleString()}</span></h3>
-    <div class="cap" style="margin:0">같은 업종끼리 비교한 점수 · 과거 성적 확인은 못 했어요</div></div>` +
+  $("#main").innerHTML = `<div class="lhead first">덜 알려진 흑자 기업 <span>${L.results.length} / ${L.universe.toLocaleString()}</span></div>
+    <div class="cap" style="padding:0 20px;margin:0 0 6px">같은 업종끼리 비교한 점수 · 과거 성적 확인은 못 했어요</div>` +
   L.results.map((it,i) => `<button class="card" data-lt="${i}"><div class="row1">
       <div class="ring num" style="--p:${it.score}" data-v="${it.score}"></div>
-      <div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
+      <div class="av">${esc(it.ticker.slice(0,2))}</div><div class="l"><div class="tk">${esc(it.ticker)}</div><div class="nm">${esc(it.name)}</div></div>
       <div class="pr num"><b>${px(it.price)}</b><span style="color:var(--sub)">$${big(it.market_cap)}</span></div></div>
       <div class="mini">${Object.keys(GN).map(g => `<div><u><b style="width:${it.groups[g]}%"></b></u>${GN[g]}</div>`).join("")}</div>
       <div class="tags"><span class="tag">${esc(sec(it.sector))}</span>${it.oneoff || (it.cautions[0]||"").includes("일시적") ? '<span class="tag warn">이익 일시적일 수 있음</span>' : ""}</div></button>`).join("");
@@ -585,14 +615,14 @@ function openLong(i){
 function renderSector(){
   const S = state.sx;
   if (!S){ $("#main").innerHTML = '<div class="empty">아직 데이터가 없어요</div>'; return; }
-  const row = x => `<details><summary style="padding:13px 0"><div class="sx" style="flex:1;margin-right:10px">
+  const row = x => `<details><summary style="padding:14px 0"><div class="sx" style="flex:1">
       <div class="l"><b>${esc(x.industry)}</b><small>${esc(sec(x.sector))} · ${x.up_share}% 상승</small></div>
       <div class="r num ${cls(x.m1)}">${pct(x.m1,0)}</div></div></summary><div class="in">
       <div class="tiles"><div class="tile"><b class="${cls(x.w)}">${pct(x.w,0)}</b><span>1주</span></div><div class="tile"><b class="${cls(x.m1)}">${pct(x.m1,0)}</b><span>1달</span></div><div class="tile"><b class="${cls(x.m3)}">${pct(x.m3,0)}</b><span>3달</span></div></div>
       <div class="tags">${x.leaders.map(l => `<a class="tag" href="${tvUrl("", l.ticker)}" target="_blank" rel="noopener" style="color:var(--text)">${esc(l.ticker)} <span class="${cls(l.m1)}">${pct(l.m1,0)}</span></a>`).join("")}</div>
       ${x.news && x.news.length ? x.news.map(n => `<div class="li"><span><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a><br><small style="color:var(--dim)">${esc(n.ticker)} · ${esc(n.date||"")}</small></span></div>`).join("") : ""}</div></details>`;
-  $("#main").innerHTML = `<div class="box" style="padding-bottom:4px"><h3>요즘 오르는 업종 <span>1달 기준</span></h3></div>${S.hot.map(row).join("")}
-    <div class="box" style="padding-bottom:4px;margin-top:16px"><h3>식은 업종</h3></div>${S.cold.map(row).join("")}
+  $("#main").innerHTML = `<div class="lhead first">요즘 오르는 업종 <span>1달 기준</span></div><div class="sxl">${S.hot.map(row).join("")}</div>
+    <div class="lhead" style="margin-top:8px">식은 업종</div><div class="sxl">${S.cold.map(row).join("")}</div>
     <div class="foot">업종 안 종목들의 중간 등락률 · ${S.stocks.toLocaleString()}종목</div>`;
 }
 
@@ -631,7 +661,7 @@ function renderHist(){
 function renderHelp(){
   const T = [["급등 신호","급등 직전 차트와 닮은 정도. 강함 = 상위 2%"],["한 방 노려볼 자리","신호 강함 + 지금 거래 3배 이상 + 증자 공시 없음"],["피할 자리","증자 공시가 있음"],["이미 급등 중","오늘 +15% 이상이거나 최근 5일 안에 급등"],["보통 손익","같은 신호 100번 중 50번째 결과"],["크게 빠짐","사고 나서 −15% 넘게 내려간 비율"],
     ["조용한 매수세","거래는 늘었는데 주가는 조용한 정도"],["20일선","최근 20일 평균 가격"],["평균단가","최근 20일간 거래된 평균 가격"],["매물대","거래가 가장 많았던 가격"],
-    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],
+    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],["유통 주식","시장에서 실제로 사고팔 수 있는 주식. 적을수록 크게 움직임"],["내부자 보유","임원·대주주가 가진 비율"],
     ["거래 속도","지금 시각 기준 평소의 몇 배로 거래되는지"],["PBR · PER","회사 재산·이익에 비해 주가가 비싼 정도. 낮을수록 쌈"],["ROE","자기 돈으로 얼마나 벌었는지. 높을수록 좋음"]];
   $("#main").innerHTML = `<div class="box"><h3>용어</h3>${T.map(([a,b]) => `<div class="li"><span><b>${a}</b><br><span style="color:var(--sub);font-size:13px">${b}</span></span></div>`).join("")}</div>
     <div class="foot">과거 통계예요 · 투자 판단은 본인 몫</div>`;
