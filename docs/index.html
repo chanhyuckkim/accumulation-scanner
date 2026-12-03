@@ -746,9 +746,12 @@ $$("#mk button").forEach(b => b.onclick = () => { if (b.dataset.mk === MKT) retu
   state.q = ""; state.open = null; state.idx = null; state.idxLoading = false; seriesCache.clear && seriesCache.clear(); $("#main").innerHTML = '<div class="empty">불러오는 중</div>'; load(); window.scrollTo(0,0); });
 setInterval(async () => { if (document.hidden) return; const L = await getJson("live.json"); if (!L) return;
   const ch = !state.live || L.generated_at !== state.live.generated_at; state.live = L; head();
-  if (ch && !state.open && (state.tab==="live" || (state.tab==="list" && !state.q))) render(); }, 60000);
+  const typing = document.activeElement && document.activeElement.tagName === "INPUT";
+  if (ch && !state.open && !typing && (state.tab==="live" || (state.tab==="list" && !state.q))) render(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !state.open) load(); });
-let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.open && !String(state.open).startsWith("lt:")) { const it = findItem(state.open); if (it) drawChart(it, null); } else if (!state.open && state.tab==="list") renderList(); }, 150); });
+let rz, lastW = window.innerWidth; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => {
+  if (window.innerWidth === lastW) return; lastW = window.innerWidth;
+  if (document.activeElement && document.activeElement.id === "q") return; if (state.open && !String(state.open).startsWith("lt:")) { const it = findItem(state.open); if (it) drawChart(it, null); } else if (!state.open && state.tab==="list") renderList(); }, 150); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 load();
 </script>
