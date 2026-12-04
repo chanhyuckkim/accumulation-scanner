@@ -317,6 +317,25 @@ function toggleWatch(t, snap){ const a = watchList(), i = a.findIndex(w => w.t =
 const starBtn = t => `<button class="star ${isWatched(t)?"on":""}" id="star" aria-label="관심종목">${isWatched(t)?"★":"☆"}</button>`;
 function bindStar(t, snap){ const b = $("#star"); if (!b) return; b.onclick = () => { const on = toggleWatch(t, snap()); b.classList.toggle("on", on); b.textContent = on ? "★" : "☆"; }; }
 
+/* 공매도: 잔고(한 달에 두 번 발표), 빌릴 수 있는 수량·대여 이자(15분마다) */
+const shortOf = t => state.sh && state.sh.items ? state.sh.items[t] : null;
+const numK = n => n==null ? "-" : n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n);
+function shortBox(it){
+  if (KR()) return `<details><summary>공매도</summary><div class="in"><div class="cap" style="margin:0">국내 공매도 자료는 아직 못 가져와요 · KRX 자료가 로그인 없이는 막혀 있어요</div></div></details>`;
+  const S = shortOf(it.ticker); if (!S || (!S.si && !S.borrow)) return "";
+  const si = S.si || {}, b = S.borrow || {}, chg = si.shares && si.prior ? (si.shares/si.prior-1)*100 : null;
+  const hard = (b.fee != null && b.fee >= 20) || (b.avail != null && b.avail < 100000);
+  return `<div class="box"><h3>공매도 <span>${hard ? '<b style="color:var(--warn)">빌리기 어려움</b>' : ""}</span></h3><div class="tiles">
+    <div class="tile"><b>${si.pct_float!=null ? si.pct_float.toFixed(1)+"%" : "-"}</b><span>공매도 잔고</span><em>유통 주식 대비${si.prior!=null ? ` · 지난번 ${numK(si.prior)}주` : ""}</em></div>
+    <div class="tile"><b>${b.avail!=null ? (b.avail_more ? ">" : "")+numK(b.avail)+"주" : "-"}</b><span>빌릴 수 있는 수량</span></div>
+    <div class="tile"><b style="color:${b.fee>=20 ? "var(--warn)" : "inherit"}">${b.fee!=null ? (b.fee>=100 ? Math.round(b.fee) : b.fee.toFixed(1))+"%" : "-"}</b><span>빌리는 이자</span><em>1년 기준</em></div></div>
+    ${si.shares!=null ? `<div class="lad num" style="margin-top:12px"><span>공매도 잔고</span><span>${numK(si.shares)}주</span></div>` : ""}
+    ${si.days!=null ? `<div class="lad num"><span>다 갚는 데 걸리는 날</span><span>${si.days < 1 ? "1일 미만" : si.days.toFixed(1)+"일"}</span></div>` : ""}
+    ${it.offex && it.offex.short_ratio!=null ? `<div class="lad num"><span>장외 거래 중 공매도 표시</span><span>${it.offex.short_ratio.toFixed(0)}%</span></div>` : ""}
+    ${hard ? `<div class="cap">빌릴 주식이 적고 이자가 비싸요. 공매도가 몰린 상태에서 주가가 오르면 급하게 되사면서 더 오를 수 있지만, 그만큼 내릴 거라 보는 쪽이 많다는 뜻이기도 해요</div>` : ""}
+    <div class="cap">잔고 ${esc(si.date||"-")} 기준 (한 달에 두 번 발표) · 대여 ${esc((S.borrow_time||"").slice(5,16).replace(".","/"))} 뉴욕 기준 · 출처 거래소 보고, Interactive Brokers</div></div>`;
+}
+
 function riskTags(it, max){
   const t = [], q = quote(it.ticker);
   if (q && q.ignite) t.push(`<span class="tag fire">지금 거래 ${q.pace.toFixed(1)}배</span>`);
@@ -325,6 +344,7 @@ function riskTags(it, max){
   if (it.flags.includes("shelf")) t.push('<span class="tag warn">증자 가능</span>');
   if (it.streak >= 3) t.push(`<span class="tag blue">${it.streak}일째</span>`);
   const r = riskFull(it); if (r.lv !== "낮음") t.unshift(riskTag(r));
+  const SH = !KR() && shortOf(it.ticker); if (SH && SH.borrow && SH.borrow.fee >= 50) t.push(`<span class="tag" style="color:var(--warn)">대여 이자 ${Math.round(SH.borrow.fee)}%</span>`);
   return t.slice(0, max).join("");
 }
 
@@ -551,6 +571,7 @@ function openDetail(t){
     ${stBox(it)}
     ${it.reasons.length ? `<div class="box"><h3>좋은 점</h3>${it.reasons.slice(0,6).map(r => `<div class="li g"><i>✓</i><span>${esc(short(r))}</span></div>`).join("")}</div>` : ""}
     ${swingBox(it)}
+    ${shortBox(it)}
     <div class="box"><h3>차트 상태 <span>${T.timing} / ${T.timing_max}</span></h3>
       <div class="grid3">${T.checks.map(c => `<div class="ck ${c.ok?"ok":""}">${esc(CK[c.key]||c.label)}${c.detail.length<=12?`<small>${esc(c.detail)}</small>`:""}</div>`).join("")}</div></div>
     <div class="box"><h3>가격 눈금</h3>${lad.map(x => `<div class="lad num ${x.now?"now":""}"><span>${x.n}</span><span>${px(x.v)}${x.now?"":` <span class="${cls(x.v/p-1)}" style="margin-left:6px">${pct((x.v/p-1)*100,0)}</span>`}</span></div>`).join("")}</div>
@@ -931,7 +952,7 @@ function renderHist(){
 function renderHelp(){
   const T = [["급등 신호","급등 직전 차트와 닮은 정도. 강함 = 상위 2%"],["한 방 노려볼 자리","신호 강함 + 지금 거래 3배 이상 + 증자 공시 없음"],["피할 자리","증자 공시가 있음"],["이미 급등 중","오늘 +15% 이상이거나 최근 5일 안에 급등"],["보통 손익","같은 신호 100번 중 50번째 결과"],["크게 빠짐","사고 나서 −15% 넘게 내려간 비율"],
     ["조용한 매수세","거래는 늘었는데 주가는 조용한 정도"],["20일선","최근 20일 평균 가격"],["평균단가","최근 20일간 거래된 평균 가격"],["매물대","거래가 가장 많았던 가격"],
-    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],["매수·매도 신호","추세선(하루 변동폭의 3배 거리)을 종가가 뚫을 때 나오는 신호. 지난 결과는 종목마다 달라요"],["유통 주식","시장에서 실제로 사고팔 수 있는 주식. 적을수록 크게 움직임"],["내부자 보유","임원·대주주가 가진 비율"],
+    ["정배열","5일선 > 20일선 > 60일선. 오르는 흐름"],["증자 공시","회사가 주식을 더 찍어 팜. 보통 주가에 나쁨"],["내부자 매수","임원이 자기 회사 주식을 삼"],["매수·매도 신호","추세선(하루 변동폭의 3배 거리)을 종가가 뚫을 때 나오는 신호. 지난 결과는 종목마다 달라요"],["공매도 잔고","빌려서 판 뒤 아직 갚지 않은 주식이 유통 주식의 몇 %인지"],["빌리는 이자","공매도하려고 주식을 빌릴 때 내는 1년 이자. 높을수록 빌리려는 사람이 많음"],["다 갚는 데 걸리는 날","공매도 잔고를 하루 평균 거래량으로 나눈 값"],["유통 주식","시장에서 실제로 사고팔 수 있는 주식. 적을수록 크게 움직임"],["내부자 보유","임원·대주주가 가진 비율"],
     ["거래 속도","지금 시각 기준 평소의 몇 배로 거래되는지"],["PBR · PER","회사 재산·이익에 비해 주가가 비싼 정도. 낮을수록 쌈"],["ROE","자기 돈으로 얼마나 벌었는지. 높을수록 좋음"]];
   $("#main").innerHTML = `<div class="box"><h3>용어</h3>${T.map(([a,b]) => `<div class="li"><span><b>${a}</b><br><span style="color:var(--sub);font-size:13px">${b}</span></span></div>`).join("")}</div>
     <div class="foot">과거 통계예요 · 투자 판단은 본인 몫</div>`;
@@ -944,7 +965,7 @@ $$("nav button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
 $("#helpbtn").onclick = () => setTab("help");
 const getJson = async f => { try { const r = await fetch(`data/${KR()?"kr/":""}${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
 async function load(){
-  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx, state.tr, state.ix] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors","trend","intraday"].map(f => getJson(f+".json")));
+  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx, state.tr, state.ix, state.sh] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors","trend","intraday","short"].map(f => getJson(f+".json")));
   state.hist = state.hist || []; if (state.sort !== "watch") state.sort = M() ? "pre" : "accum";
   $$("#mk button").forEach(b => b.classList.toggle("on", b.dataset.mk === MKT)); render();
 }
