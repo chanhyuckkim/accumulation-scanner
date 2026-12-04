@@ -1003,7 +1003,7 @@ def run():
                     "pct": pr["pct"], "g": pr["grade"], "rj": pr["recent_jump"], "dr": pr["drivers"][:3],
                     "tm": te_["timing"], "al": te_["vals"]["alignment"], "rsi": te_["vals"]["rsi"], "v20": te_["vals"]["vs_ma20"],
                     "hi": te_["vals"]["to_high20"], "vr": sc_["metrics"]["vol_ratio"], "r20": sc_["metrics"]["ret20"],
-                    "atr": te_["vals"]["atr_pct"], "ok": [x["key"] for x in te_["checks"] if x["ok"]],
+                    "atr": te_["vals"]["atr_pct"], "dv": sc_["metrics"]["dollar10"], "ok": [x["key"] for x in te_["checks"] if x["ok"]],
                     "good": sc_["reasons"][:3], "bad": (sc_["cautions"] + te_["cautions"])[:3],
                     "cl": [float(f"{x:.4g}") for x in c_[-60:]],
                 })
