@@ -2207,11 +2207,22 @@ def run_intraday():
 def ib_borrow():
     """{티커: {"avail": 수량, "fee": 연이자%, "rebate": %}} 와 자료 시각"""
     import ftplib, io
-    buf = io.BytesIO()
-    ftp = ftplib.FTP("ftp3.interactivebrokers.com", timeout=40)
-    ftp.login("shortstock", "")
-    ftp.retrbinary("RETR usa.txt", buf.write)
-    ftp.quit()
+    buf, last = io.BytesIO(), None
+    for host in ("ftp3.interactivebrokers.com", "ftp2.interactivebrokers.com", "ftp.interactivebrokers.com"):
+        try:
+            buf = io.BytesIO()
+            ftp = ftplib.FTP(host, timeout=25)
+            ftp.login("shortstock", "")
+            ftp.set_pasv(True)
+            ftp.retrbinary("RETR usa.txt", buf.write)
+            ftp.quit()
+            if buf.getbuffer().nbytes > 1000:
+                break
+        except Exception as e:
+            last = f"{host}: {type(e).__name__} {e}"
+            buf = io.BytesIO()
+    if buf.getbuffer().nbytes <= 1000:
+        raise RuntimeError(last or "빈 파일")
     out, stamp = {}, None
     for ln in buf.getvalue().decode("utf-8", "ignore").splitlines():
         if ln.startswith("#BOF"):
@@ -2230,6 +2241,30 @@ def ib_borrow():
         except ValueError:
             continue
     return out, stamp
+
+
+def borrow_web(tickers, dbg):
+    """FTP가 막혔을 때: 같은 IB 자료를 보여주는 iborrowdesk의 종목별 자료"""
+    out, s_ = {}, requests.Session()
+    s_.headers.update({"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    for t in tickers:
+        try:
+            r = s_.get(f"https://iborrowdesk.com/api/ticker/{t}", timeout=15)
+            if r.status_code != 200:
+                dbg.setdefault("web_status", {})[str(r.status_code)] = dbg.get("web_status", {}).get(str(r.status_code), 0) + 1
+                if r.status_code in (403, 429) and len(out) == 0 and dbg["web_status"].get(str(r.status_code), 0) >= 3:
+                    break
+                continue
+            j = r.json()
+            rows = (j.get("real_time") or []) or (j.get("daily") or [])
+            if rows:
+                x = rows[-1] if (rows[-1].get("time") or rows[-1].get("date") or "") >= (rows[0].get("time") or rows[0].get("date") or "") else rows[0]
+                out[t] = {"avail": x.get("available"), "avail_more": False, "fee": x.get("fee"), "rebate": x.get("rebate"),
+                          "time": x.get("time") or x.get("date")}
+        except Exception as e:
+            dbg["web_err"] = f"{type(e).__name__} {e}"[:200]
+        time.sleep(0.4)
+    return out
 
 
 def short_interest(tickers):
@@ -2291,9 +2326,12 @@ def run_short(tickers=None):
         try:
             bor, stamp = ib_borrow()
             dbg["ib_rows"], dbg["ib_time"] = len(bor), stamp
-        except Exception:
+        except Exception as e:
             bor, stamp = {}, None
-            dbg["ib_err"] = traceback.format_exc()[-400:]
+            dbg["ib_err"] = str(e)[:300]
+            bor = borrow_web(tickers, dbg)
+            dbg["web_rows"] = len(bor)
+            stamp = next((v.get("time") for v in bor.values() if v.get("time")), None)
         need_si = [t for t in tickers if (data.get(t, {}).get("si_at") or "") < datetime.now(timezone.utc).strftime("%Y-%m-%d")]
         si = short_interest(need_si) if need_si else {}
         dbg["si_ok"] = len(si)
