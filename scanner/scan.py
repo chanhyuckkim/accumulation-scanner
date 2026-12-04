@@ -2074,6 +2074,120 @@ def run_trend():
 
 
 # --------------------------------------------------------------------------
+# 분봉 단타 신호 검증 (--mode intraday)
+#   광고에 나오는 '1분봉 매수/매도 신호'와 같은 종류(추세선)를 나스닥 선물·QQQ 최근 분봉에 적용한다.
+#   광고 방식 = 신호 뒤 가장 좋았던 가격까지의 차이(최대 수익구간)를 수익으로 셈
+#   실제 방식 = 다음 반대 신호가 나온 봉의 종가에 정리, 비용 포함. 매수 신호는 사고, 매도 신호는 공매도(선물 매도)로 본다.
+# --------------------------------------------------------------------------
+INTRA = [
+    {"sym": "NQ=F", "name": "나스닥100 선물", "unit": "pt", "usd_per_pt": 20.0, "cost": 0.75},   # 1계약: 1pt=20달러, 비용 약 0.75pt(수수료+틱 미끄러짐)
+    {"sym": "QQQ", "name": "QQQ (나스닥100 ETF)", "unit": "%", "usd_per_pt": None, "cost": 0.03},  # 비용 0.03%
+]
+
+
+def intraday_bars(sym, interval, days):
+    import yfinance as yf
+    frames, end = [], datetime.now(timezone.utc)
+    step = 7 if interval == "1m" else 55
+    start = end - timedelta(days=days)
+    t0 = start
+    while t0 < end:
+        t1 = min(t0 + timedelta(days=step), end)
+        try:
+            df = yf.download(sym, start=t0, end=t1, interval=interval, auto_adjust=False, progress=False)
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            if len(df):
+                frames.append(df[["Open", "High", "Low", "Close"]])
+        except Exception as e:
+            log(f"  {sym} {interval} {t0:%m-%d}: {e}")
+        t0 = t1
+        time.sleep(0.5)
+    if not frames:
+        return None
+    d = pd.concat(frames)
+    d = d[~d.index.duplicated()].dropna().sort_index()
+    return d
+
+
+def intraday_eval(d, inst, P=10, MX=3.0):
+    """세션(날짜)마다 따로 계산: 날이 바뀌면 열린 포지션은 그날 마지막 봉에서 정리"""
+    ny = d.tz_convert("America/New_York") if d.index.tz is not None else d.tz_localize("UTC").tz_convert("America/New_York")
+    if inst["unit"] == "%":     # ETF는 정규장만
+        ny = ny.between_time("09:30", "15:59")
+    out, days = [], {}
+    for day, g in ny.groupby(ny.index.date):
+        if len(g) < 60:
+            continue
+        h, l, c = (g[k].to_numpy(dtype=float) for k in ["High", "Low", "Close"])
+        _, sd = supertrend(h, l, c, P, MX)
+        sig = [i for i in range(1, len(c)) if sd[i] and sd[i - 1] and sd[i] != sd[i - 1]]
+        rows = []
+        for k, i in enumerate(sig):
+            j = sig[k + 1] if k + 1 < len(sig) else len(c) - 1
+            if j <= i:
+                continue
+            side = sd[i]                        # 1 매수(롱), -1 매도(숏)
+            seg_h, seg_l = h[i + 1:j + 1], l[i + 1:j + 1]
+            if inst["unit"] == "pt":
+                mfe = (seg_h.max() - c[i]) if side == 1 else (c[i] - seg_l.min())
+                real = (c[j] - c[i]) * side - inst["cost"]
+            else:
+                mfe = ((seg_h.max() / c[i] - 1) if side == 1 else (1 - seg_l.min() / c[i])) * 100
+                real = (c[j] / c[i] - 1) * 100 * side - inst["cost"]
+            rows.append({"side": side, "mfe": float(mfe), "real": float(real), "bars": int(j - i)})
+        if rows:
+            days[str(day)] = rows
+            out += rows
+    return out, days
+
+
+def run_intraday():
+    import yfinance as yf
+    try:
+        fx = float(yf.download("KRW=X", period="5d", interval="1d", progress=False)["Close"].dropna().iloc[-1].squeeze())
+    except Exception:
+        fx = None
+    res = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "fx": fx, "items": []}
+    for inst in INTRA:
+        for interval, days_back in (("1m", 29), ("5m", 58)):
+            d = intraday_bars(inst["sym"], interval, days_back)
+            if d is None or len(d) < 500:
+                log(f"{inst['sym']} {interval}: 데이터 부족")
+                continue
+            trades, by_day = intraday_eval(d, inst)
+            if not trades:
+                continue
+            real = np.array([t["real"] for t in trades]); mfe = np.array([t["mfe"] for t in trades])
+            day_real = {k: sum(t["real"] for t in v) for k, v in by_day.items()}
+            day_mfe = {k: sum(t["mfe"] for t in v) for k, v in by_day.items()}
+            won = lambda x: (round(x * inst["usd_per_pt"] * fx) if (inst["usd_per_pt"] and fx) else None)
+            streak = cur = 0
+            for r in real:
+                cur = cur + 1 if r <= 0 else 0
+                streak = max(streak, cur)
+            best = max(day_real, key=day_real.get); worst = min(day_real, key=day_real.get)
+            item = {
+                "sym": inst["sym"], "name": inst["name"], "interval": interval, "unit": inst["unit"], "cost": inst["cost"],
+                "from": min(by_day), "to": max(by_day), "days": len(by_day), "signals": int(len(trades)),
+                "per_day": round(len(trades) / len(by_day), 1),
+                "ad_success": round(float((mfe > 0).mean() * 100)), "ad_total": round(float(mfe.sum()), 1),
+                "win": round(float((real > 0).mean() * 100)), "avg": round(float(real.mean()), 3), "median": round(float(np.median(real)), 3),
+                "total": round(float(real.sum()), 1), "best": round(float(real.max()), 2), "worst": round(float(real.min()), 2),
+                "lose_streak": int(streak), "days_up": sum(1 for v in day_real.values() if v > 0),
+                "ad_total_won": won(float(mfe.sum())), "total_won": won(float(real.sum())),
+                "best_day": {"day": best, "n": len(by_day[best]), "real": round(day_real[best], 1), "ad": round(day_mfe[best], 1),
+                             "real_won": won(day_real[best]), "ad_won": won(day_mfe[best])},
+                "worst_day": {"day": worst, "n": len(by_day[worst]), "real": round(day_real[worst], 1), "ad": round(day_mfe[worst], 1),
+                              "real_won": won(day_real[worst]), "ad_won": won(day_mfe[worst])},
+                "daily": [{"day": k, "n": len(by_day[k]), "real": round(day_real[k], 1), "ad": round(day_mfe[k], 1)} for k in sorted(by_day)],
+            }
+            res["items"].append(item)
+            log(json.dumps({k: v for k, v in item.items() if k != "daily"}, ensure_ascii=False))
+    (DATA_DIR / "intraday.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
 # 자체 일정 관리 (--mode tick)
 #   GitHub 예약 실행이 돌지 않아서, 계속 켜져 있는 실행 하나가 몇 분마다 이 함수를 불러
 #   '지금 할 일'을 스스로 판단한다. 다음에 몇 초 쉴지는 /tmp/keeper_sleep 에 적는다.
@@ -2231,7 +2345,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick", "trend"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick", "trend", "intraday"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     ap.add_argument("--market", choices=["us", "kr"], default="us", help="us 미국(기본) / kr 국내")
     a = ap.parse_args()
@@ -2256,6 +2370,8 @@ if __name__ == "__main__":
             run_market()
         elif a.mode == "trend":
             run_trend()
+        elif a.mode == "intraday":
+            run_intraday()
         elif a.mode == "tick":
             run_tick()
             # 국내 일정이 생기기 전에 시작된 자동 운영 실행은 미국만 부른다. 그 경우 여기서 국내도 같이 돌린다.
