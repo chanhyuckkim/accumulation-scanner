@@ -889,6 +889,25 @@ function renderHist(){
       <div class="tile"><b class="${cls(A.next1_median)}">${pct(A.next1_median,1)}</b><span>다음 날 보통</span></div></div></div>
     <details><summary>급등 전날 모습 전체</summary><div class="in"><table class="num"><tr><th>모습</th><th>급등 전</th><th>평소</th><th>배수</th></tr>
       ${E.conditions.map(c => `<tr><td>${esc(c.cond)}</td><td>${c.event_pct}%</td><td>${c.control_pct}%</td><td><b>${c.lift}</b></td></tr>`).join("")}</table></div></details>`; }
+  const IX = state.ix && state.ix.items && state.ix.items.find(x => x.sym === "NQ=F" && x.interval === "1m");
+  let ixh = "";
+  if (IX){ const wonS = v => v==null ? "-" : (v>=0?"+":"−") + won(Math.abs(v)) + "원", B = IX.best_day, Wd = IX.worst_day;
+    ixh += `<div class="box"><h3>광고 속 분봉 단타 신호 <span>${esc(IX.name)} 1분봉 · ${IX.days}일</span></h3>
+      <div class="tiles"><div class="tile"><b>${IX.ad_success}%</b><span>광고 방식 성공</span><em>가장 좋았던 가격 기준</em></div>
+        <div class="tile"><b>${IX.win}%</b><span>실제 이긴 비율</span><em>다음 신호에 정리</em></div>
+        <div class="tile"><b>${IX.per_day}번</b><span>하루 신호</span><em>연속 손실 최대 ${IX.lose_streak}번</em></div></div>
+      <div class="lad num" style="margin-top:14px"><span>광고 방식으로 더하면</span><span class="up">${wonS(IX.ad_total_won)}</span></div>
+      <div class="lad num now"><span>실제로 했다면</span><span class="${cls(IX.total_won)}">${wonS(IX.total_won)}</span></div>
+      <div class="cap">1계약 기준 · 비용 ${IX.cost}pt 반영 · 환율 ${Math.round(state.ix.fx).toLocaleString()}원 · 수익이 난 날 ${IX.days_up}/${IX.days}일</div></div>
+    <div class="box"><h3>가장 좋았던 날과 나빴던 날</h3>
+      <table class="num"><tr><th>날짜</th><th>신호</th><th>광고 방식</th><th>실제</th></tr>
+        <tr><td>${esc(B.day.slice(5).replace("-","/"))} <small>최고</small></td><td>${B.n}번</td><td class="up">${wonS(B.ad_won)}</td><td class="${cls(B.real_won)}"><b>${wonS(B.real_won)}</b></td></tr>
+        <tr><td>${esc(Wd.day.slice(5).replace("-","/"))} <small>최악</small></td><td>${Wd.n}번</td><td class="up">${wonS(Wd.ad_won)}</td><td class="${cls(Wd.real_won)}"><b>${wonS(Wd.real_won)}</b></td></tr></table>
+      <div class="cap">최악이었던 날도 광고 방식으로 세면 큰 수익처럼 보여요</div></div>
+    <details><summary>분봉 검증 전체</summary><div class="in"><table class="num"><tr><th>대상</th><th>하루 신호</th><th>이긴 비율</th><th>실제 합계</th></tr>
+      ${state.ix.items.map(x => `<tr><td>${esc(x.sym)} ${esc(x.interval.replace("m","분봉"))}<br><small>${x.days}일 · ${x.signals}번</small></td><td>${x.per_day}</td><td><b>${x.win}%</b></td>
+        <td class="${cls(x.total)}">${x.unit==="pt" ? (x.total_won!=null ? wonS(x.total_won) : x.total+"pt") : pct(x.total,1)}</td></tr>`).join("")}</table>
+      <div class="cap">매수 신호에 사고 매도 신호에 팔아 공매도로 돌아서는 방식 · 날이 바뀌면 정리 · QQQ는 정규장만, 비용 ${state.ix.items.find(x=>x.unit==="%")?.cost ?? 0.03}%</div></div></details>`; }
   const TR = state.tr && state.tr.variants && state.tr.variants[0];
   if (TR) o += `<div class="box"><h3>차트의 매수·매도 신호 <span>${TR.stocks}종목 · ${TR.trades.toLocaleString()}번</span></h3>
     <div class="tiles"><div class="tile"><b>${TR.win}%</b><span>이긴 비율</span><em>보통 ${pct(TR.median,0)}</em></div>
@@ -905,7 +924,7 @@ function renderHist(){
     ${h.slice(0,60).map(e => `<tr><td><b>${esc(e.ticker)}</b><br><small>${esc(e.date.slice(5))} · ${e.kind==="pre"?"급등 신호":"매수세"} · ${e.days}일째</small></td>
       <td class="${cls(e.ret)}">${pct(e.ret,0)}</td><td class="${cls(e.max_ret)}">${pct(e.max_ret,0)}</td><td class="${cls(e.min_ret)}">${pct(e.min_ret,0)}</td></tr>`).join("")}</table>` : '<div class="cap" style="margin:0">매일 쌓여요</div>'}</div>
     <div class="foot">과거 통계예요 · 투자 판단은 본인 몫</div>`;
-  $("#main").innerHTML = o;
+  o = ixh + o; $("#main").innerHTML = o;
 }
 
 /* ---------- 용어 ---------- */
@@ -925,7 +944,7 @@ $$("nav button").forEach(b => b.onclick = () => setTab(b.dataset.tab));
 $("#helpbtn").onclick = () => setTab("help");
 const getJson = async f => { try { const r = await fetch(`data/${KR()?"kr/":""}${f}?t=${Date.now()}`); return r.ok ? await r.json() : null; } catch(e){ return null; } };
 async function load(){
-  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx, state.tr] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors","trend"].map(f => getJson(f+".json")));
+  [state.data, state.hist, state.live, state.bt, state.rs, state.lt, state.sx, state.tr, state.ix] = await Promise.all(["latest","history","live","backtest","research","longterm","sectors","trend","intraday"].map(f => getJson(f+".json")));
   state.hist = state.hist || []; if (state.sort !== "watch") state.sort = M() ? "pre" : "accum";
   $$("#mk button").forEach(b => b.classList.toggle("on", b.dataset.mk === MKT)); render();
 }
