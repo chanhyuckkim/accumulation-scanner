@@ -3,3 +3,4 @@ pandas>=2.0
 numpy>=1.26
 yfinance>=0.2.50
 scikit-learn>=1.4
+pykrx>=1.0

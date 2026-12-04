@@ -1073,6 +1073,10 @@ def run():
     stats = {"universe": len(universe), "candidates": len(rows), "scored": len(items), "shown": len(results)}
     add_ownership(results, stats)
     save_latest(results, scan_date, stats, model=model)
+    try:
+        run_short()
+    except Exception as e:
+        log(f"공매도 자료 실패: {e}")
     update_history(results, bars, scan_date)
     log(f"완료: {scan_date} 기준 {len(results)}개 저장")
     for it in results[:10]:
@@ -1201,6 +1205,12 @@ def run_live(force=False):
     snap["details_debug"] = dbg
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "live.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+    try:
+        last = (read_json("short.json") or {}).get("generated_at") or ""
+        if MK["us"] and last < (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds"):
+            run_short()
+    except Exception as e:
+        log(f"공매도 자료 실패: {e}")
     ign = [t for t, q in snap["quotes"].items() if q.get("ignite")]
     log(f"실시간: 뉴욕 {snap['et_time']} · 지금 터지는 종목 {len(snap['hot'])}개 · 매집 후보 중 점화 {len(ign)}개 {ign[:8]}")
 
@@ -2188,6 +2198,129 @@ def run_intraday():
 
 
 # --------------------------------------------------------------------------
+# 공매도 자료 (--mode short, 정밀 스캔·실시간에서도 갱신)
+#   미국: 빌릴 수 있는 수량·대여 이자 = Interactive Brokers가 공개하는 대여 가능 목록(15분마다 갱신)
+#         공매도 잔고·숏 비율·상환 일수 = 거래소 보고 자료(한 달에 두 번), 야후에서 가져옴
+#   국내: 공매도 잔고를 KRX에서 시도 (안 되면 비워 둠)
+#   결과는 short.json 에 종목별로 저장하고 앱이 합쳐서 보여준다.
+# --------------------------------------------------------------------------
+def ib_borrow():
+    """{티커: {"avail": 수량, "fee": 연이자%, "rebate": %}} 와 자료 시각"""
+    import ftplib, io
+    buf = io.BytesIO()
+    ftp = ftplib.FTP("ftp3.interactivebrokers.com", timeout=40)
+    ftp.login("shortstock", "")
+    ftp.retrbinary("RETR usa.txt", buf.write)
+    ftp.quit()
+    out, stamp = {}, None
+    for ln in buf.getvalue().decode("utf-8", "ignore").splitlines():
+        if ln.startswith("#BOF"):
+            stamp = " ".join(ln.split("|")[1:3]).strip()
+            continue
+        if ln.startswith("#"):
+            continue
+        f = ln.split("|")
+        if len(f) < 8:
+            continue
+        sym, fee, avail = f[0].strip(), f[6].strip(), f[7].strip()
+        try:
+            a = int(avail.replace(">", "").replace(",", "")) if avail not in ("", "NA") else None
+            out[sym] = {"avail": a, "avail_more": avail.startswith(">"), "fee": float(fee) if fee not in ("", "NA") else None,
+                        "rebate": float(f[5]) if f[5].strip() not in ("", "NA") else None}
+        except ValueError:
+            continue
+    return out, stamp
+
+
+def short_interest(tickers):
+    import yfinance as yf
+    out = {}
+    for t in tickers:
+        try:
+            info = yf.Ticker(yahoo_symbol(t)).info or {}
+        except Exception:
+            continue
+        si = {"shares": info.get("sharesShort"), "prior": info.get("sharesShortPriorMonth"),
+              "pct_float": info.get("shortPercentOfFloat"), "days": info.get("shortRatio"),
+              "date": (datetime.fromtimestamp(info["dateShortInterest"], timezone.utc).strftime("%Y-%m-%d")
+                       if info.get("dateShortInterest") else None)}
+        if si["pct_float"] is not None:
+            si["pct_float"] = round(si["pct_float"] * 100, 2)
+        if any(v is not None for v in si.values()):
+            out[t] = si
+        time.sleep(0.15)
+    return out
+
+
+def kr_short(tickers, dbg):
+    try:
+        from pykrx import stock
+    except Exception as e:
+        dbg["kr_err"] = f"pykrx 없음: {e}"
+        return {}
+    out = {}
+    for back in range(1, 8):
+        day = (datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(days=back)).strftime("%Y%m%d")
+        try:
+            df = stock.get_shorting_balance_by_ticker(day)
+        except Exception as e:
+            dbg["kr_err"] = str(e)[:200]
+            continue
+        if df is not None and len(df):
+            cols = [str(c) for c in df.columns]
+            dbg["kr_cols"], dbg["kr_day"] = cols, day
+            for t in tickers:
+                if t in df.index:
+                    r = df.loc[t]
+                    out[t] = {"shares": int(r.iloc[0]) if len(r) else None,
+                              "pct_float": float(r.iloc[-1]) if len(r) else None, "date": day}
+            break
+    return out
+
+
+def run_short(tickers=None):
+    import traceback
+    dbg = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if tickers is None:
+        tickers = [x["ticker"] for x in (read_json("latest.json") or {}).get("results", [])]
+        tickers += list((read_json("live.json") or {}).get("details", {}))
+        tickers = list(dict.fromkeys(tickers))
+    old = read_json("short.json") or {}
+    data = old.get("items", {})
+    if MK["us"]:
+        try:
+            bor, stamp = ib_borrow()
+            dbg["ib_rows"], dbg["ib_time"] = len(bor), stamp
+        except Exception:
+            bor, stamp = {}, None
+            dbg["ib_err"] = traceback.format_exc()[-400:]
+        need_si = [t for t in tickers if (data.get(t, {}).get("si_at") or "") < datetime.now(timezone.utc).strftime("%Y-%m-%d")]
+        si = short_interest(need_si) if need_si else {}
+        dbg["si_ok"] = len(si)
+        for t in tickers:
+            e = data.get(t, {})
+            if t in bor:
+                e["borrow"] = bor[t]
+                e["borrow_time"] = stamp
+            if t in si:
+                e["si"], e["si_at"] = si[t], datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            elif t in need_si:
+                e["si_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            if e:
+                data[t] = e
+    else:
+        ks = kr_short(tickers, dbg)
+        dbg["kr_ok"] = len(ks)
+        for t, v in ks.items():
+            data.setdefault(t, {})["si"] = v
+    keep = set(tickers) | set(list(data)[-400:])
+    data = {k: v for k, v in data.items() if k in keep}
+    (DATA_DIR / "short.json").write_text(json.dumps({"generated_at": dbg["at"], "debug": dbg, "items": data},
+                                                    ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    log(f"[공매도] {json.dumps(dbg, ensure_ascii=False)[:600]}")
+
+
+# --------------------------------------------------------------------------
 # 자체 일정 관리 (--mode tick)
 #   GitHub 예약 실행이 돌지 않아서, 계속 켜져 있는 실행 하나가 몇 분마다 이 함수를 불러
 #   '지금 할 일'을 스스로 판단한다. 다음에 몇 초 쉴지는 /tmp/keeper_sleep 에 적는다.
@@ -2345,7 +2478,7 @@ def run_demo():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--demo", action="store_true", help="가짜 데이터로 화면 확인용 파일 생성")
-    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick", "trend", "intraday"], default="daily")
+    ap.add_argument("--mode", choices=["daily", "live", "backtest", "research", "market", "tick", "trend", "intraday", "short"], default="daily")
     ap.add_argument("--force", action="store_true", help="live 모드를 장 시간이 아니어도 실행")
     ap.add_argument("--market", choices=["us", "kr"], default="us", help="us 미국(기본) / kr 국내")
     a = ap.parse_args()
@@ -2372,6 +2505,8 @@ if __name__ == "__main__":
             run_trend()
         elif a.mode == "intraday":
             run_intraday()
+        elif a.mode == "short":
+            run_short()
         elif a.mode == "tick":
             run_tick()
             # 국내 일정이 생기기 전에 시작된 자동 운영 실행은 미국만 부른다. 그 경우 여기서 국내도 같이 돌린다.
