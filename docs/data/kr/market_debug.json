@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-08T07:08:13+00:00",
+ "generated_at": "2026-12-09T07:05:02+00:00",
  "fields_ok": [
   "Perf.1M",
   "Perf.3M",
@@ -51,9 +51,9 @@
   "total_revenue_yoy_growth_ttm"
  ],
  "fields_missing": [],
- "lt_universe": 543,
+ "lt_universe": 548,
  "lt_passed": 40,
  "longterm": "ok",
- "sector_universe": 1228,
+ "sector_universe": 1247,
  "sectors": "ok"
 }
