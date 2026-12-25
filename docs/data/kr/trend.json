@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-18T15:04:41+00:00",
+ "generated_at": "2026-12-25T15:07:57+00:00",
  "tickers": 486,
  "fee": 0.0025,
  "variants": [
@@ -8,45 +8,45 @@
    "period": 10,
    "mult": 3.0,
    "stocks": 483,
-   "trades": 2968,
-   "win": 36,
-   "avg": 3.4,
-   "median": -5.2,
-   "big_win": 10.0,
-   "big_loss": 19.9,
-   "strat_median": -8.3,
-   "hold_median": -4.3,
-   "beat_hold": 41
+   "trades": 3043,
+   "win": 35,
+   "avg": 3.6,
+   "median": -5.9,
+   "big_win": 10.7,
+   "big_loss": 20.5,
+   "strat_median": -7.9,
+   "hold_median": -6.3,
+   "beat_hold": 46
   },
   {
    "label": "더 민감하게",
    "period": 10,
    "mult": 2.0,
    "stocks": 483,
-   "trades": 5136,
+   "trades": 5131,
    "win": 37,
-   "avg": 2.6,
-   "median": -3.6,
-   "big_win": 7.9,
-   "big_loss": 11.6,
-   "strat_median": -0.9,
-   "hold_median": -4.4,
-   "beat_hold": 50
+   "avg": 2.8,
+   "median": -3.7,
+   "big_win": 8.4,
+   "big_loss": 11.7,
+   "strat_median": -0.6,
+   "hold_median": -4.7,
+   "beat_hold": 55
   },
   {
    "label": "더 둔하게",
    "period": 20,
    "mult": 4.0,
    "stocks": 481,
-   "trades": 2021,
-   "win": 35,
-   "avg": 2.9,
-   "median": -6.6,
-   "big_win": 11.3,
-   "big_loss": 28.4,
-   "strat_median": -13.1,
-   "hold_median": -6.9,
-   "beat_hold": 42
+   "trades": 2013,
+   "win": 36,
+   "avg": 4.1,
+   "median": -7.3,
+   "big_win": 12.2,
+   "big_loss": 29.4,
+   "strat_median": -10.8,
+   "hold_median": -8.6,
+   "beat_hold": 43
   }
  ]
 }
