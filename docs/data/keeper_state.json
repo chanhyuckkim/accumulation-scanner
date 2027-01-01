@@ -1,1 +1,1 @@
-{"daily": "2026-12-31", "daily_ok": true, "daily_tries": {"2026-12-31": 2}, "daily_at": "2026-12-03T04:04:34+00:00", "daily_try_ts": 1798754213.2915823, "weekly": "2026-52", "weekly_ok": true, "weekly_tries": {"2026-52": 1}, "weekly_at": "2026-12-26T05:07:41+00:00"}
+{"daily": "2026-12-31", "daily_ok": true, "daily_tries": {"2027-01-01": 1}, "daily_at": "2026-12-03T04:04:34+00:00", "daily_try_ts": 1798838454.0439026, "weekly": "2026-52", "weekly_ok": true, "weekly_tries": {"2026-52": 1}, "weekly_at": "2026-12-26T05:07:41+00:00"}
